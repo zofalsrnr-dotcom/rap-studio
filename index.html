@@ -341,6 +341,11 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
 .voice-pitch button { min-height: 36px; padding: 4px 12px; font-size: 13px; flex: 0 0 auto; }
 .stage-voice { min-height: 42px; border-radius: 12px; padding: 6px 10px; font-weight: 700; font-size: 13.5px; background: rgba(255,255,255,0.08); color: #fff; border: 1.5px solid rgba(255,255,255,0.3); max-width: 200px; font-family: inherit; }
 .stage-voice option { color: #111; }
+.dj-use-btn { background: #3EE6A5 !important; color: #06281C !important; border-color: #3EE6A5 !important; font-size: 16px; min-height: 50px; }
+.rec-box { margin-top: 12px; padding: 12px 14px; border: 2.5px dashed var(--line); border-radius: 14px; background: var(--soft-pink); display: flex; flex-direction: column; gap: 8px; }
+.rec-box audio { width: 100%; }
+.btn.recording { animation: recBlink 1s infinite; }
+@keyframes recBlink { 50% { opacity: 0.55; } }
 
 /* ---------------- DJ 부스 ---------------- */
 :root { --ease: cubic-bezier(0.23, 1, 0.32, 1); }
@@ -736,6 +741,15 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
           </div>
           <div id="p-voice-note" class="hint small">켜 두면 연습할 때 AI 래퍼가 박자에 맞춰 가사를 읽어 줘요. 발표 링크에도 '읽어 주기'가 함께 담겨요. ⭐ 표시가 더 자연스러운 목소리예요.</div>
         </div>
+        <div class="rec-box">
+          <div class="row">
+            <button id="r-start" class="btn red sm" type="button">🎙️ 내 랩 녹음하기</button>
+            <button id="r-stop" class="btn sm" type="button" disabled>■ 녹음 끝</button>
+            <span id="r-time" class="status num">00:00</span>
+          </div>
+          <audio id="r-player" class="hidden" controls></audio>
+          <div class="hint small">반주에 맞춰 내 목소리를 녹음하고 바로 들어 보며 연습해요. 🎧 이어폰을 끼면 더 또렷해요. 제출은 ③에서 발표 링크로 해요.</div>
+        </div>
         <div class="lights">
           <div class="light" id="p-l0">1</div><div class="light" id="p-l1">2</div>
           <div class="light" id="p-l2">3</div><div class="light" id="p-l3">4</div>
@@ -764,7 +778,8 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
           <input id="u-manual-in" class="input" type="text" readonly>
         </div>
         <a id="u-board" class="btn teal lg wide hidden" href="#" target="_blank" rel="noopener noreferrer" style="margin-top: 12px;">🚀 우리 반 게시판 열기</a>
-        <button id="u-save" class="btn wide" type="button" style="margin-top: 12px;">💾 발표 파일로도 저장하기 (.json)</button>
+        <div id="u-mix-note" class="ok hidden" style="text-align: left;"></div>
+
         <p id="u-until" class="hint small" style="margin-top: 14px;"></p>
       </div>
     </section>
@@ -836,7 +851,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    ===================================================================== */
 const APP = {
   name: '우리 반 랩 공작소',
-  version: '1.1',
+  version: '1.3',
   released: '2026.12.20',
   madeBy: '4학년 9반 선생님' // ← 만든이 표시를 바꾸려면 여기를 고치세요.
 };
@@ -913,6 +928,30 @@ function downloadBlob(blob, filename) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
+function pickAudioMime() {
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return ['', 'webm'];
+  const list = [['audio/webm;codecs=opus', 'webm'], ['audio/webm', 'webm'], ['audio/mp4', 'm4a'], ['audio/ogg', 'ogg']];
+  for (const m of list) if (MediaRecorder.isTypeSupported(m[0])) return m;
+  return ['', 'webm'];
+}
+function blobToB64(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1] || '');
+    r.onerror = rej;
+    r.readAsDataURL(blob);
+  });
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
 function safeFilePart(s) { return String(s || '').replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 16); }
 
 /* ---------------- 2. 링크 담기·풀기 & 코드 해시 ---------------- */
@@ -941,14 +980,14 @@ async function packData(obj) {
   return 'r' + toB64u(raw);
 }
 async function unpackData(str) {
-  if (!str || str.length > 12000) throw new Error('bad');
+  if (!str || str.length > 120000) throw new Error('bad');
   const kind = str[0];
   let bytes = fromB64u(str.slice(1));
   if (kind === 'z') {
     if (typeof DecompressionStream !== 'function') throw new Error('old-browser');
     bytes = await streamBytes(bytes, new DecompressionStream('deflate-raw'));
   } else if (kind !== 'r') throw new Error('bad');
-  if (bytes.length > 60000) throw new Error('bad');
+  if (bytes.length > 600000) throw new Error('bad');
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 async function hashCode(salt, code) {
@@ -1363,6 +1402,7 @@ const Sound = (function () {
   let ac = null;
   let bus = null;
   let noise = null;
+  let comp = null;
 
   function boot() {
     if (!ac) {
@@ -1370,7 +1410,7 @@ const Sound = (function () {
       ac = new AC();
       bus = ac.createGain();
       bus.gain.value = 0.85;
-      const comp = ac.createDynamicsCompressor();
+      comp = ac.createDynamicsCompressor();
       comp.threshold.value = -10;
       comp.ratio.value = 4;
       bus.connect(comp);
@@ -1494,10 +1534,46 @@ const Sound = (function () {
   }
 
   /* --- 재생 관리 --- */
-  const P = { on: false, id: 'oldschool', speed: 1, bars: 4, loop: true, step: 0, next: 0, timer: null, ui: [], cb: {}, stepFn: null };
+  const P = { on: false, id: 'oldschool', speed: 1, bars: 4, loop: true, step: 0, next: 0, timer: null, ui: [], cb: {}, stepFn: null, buf: null, bufBpm: 96, src: null };
+  // DJ 믹스처럼 녹음된 소리를 반주로 쓸 때: 박(beat) 단위로 진행
+  function pumpBuffer() {
+    const beatSec = 60 / P.bufBpm;
+    const dur = P.ext ? P.ext.duration : P.buf.duration;
+    const totalBeats = Math.max(4, Math.floor(dur / beatSec + 0.01));
+    while (P.next < ac.currentTime + 0.12) {
+      const t = P.next;
+      const wait = (t - ac.currentTime) * 1000;
+      if (P.step < 0) {
+        const n = 5 + P.step;
+        V.tick(ac, bus, t, n === 1);
+        later(wait, () => { if (P.on && P.cb.count) P.cb.count(n); });
+      } else {
+        if (P.step >= totalBeats) {
+          if (!P.loop) { if (!P.ending) { P.ending = true; later(wait, () => stop()); } return; }
+          P.step = 0;
+        }
+        if (P.step === 0 && P.ext) {
+          P.ext.start(t);
+        } else if (P.step === 0) {
+          if (P.src) { try { P.src.stop(t); } catch (_) { /* 이미 멈춤 */ } }
+          const src = ac.createBufferSource();
+          src.buffer = P.buf;
+          src.connect(bus);
+          src.start(t);
+          P.src = src;
+        }
+        const k = P.step;
+        const bar = Math.floor(k / 4) % P.bars;
+        later(wait, () => { if (!P.on) return; if (P.cb.count) P.cb.count(0); if (P.cb.beat) P.cb.beat(bar, k % 4); });
+      }
+      P.step++;
+      P.next += beatSec;
+    }
+  }
   function later(ms, fn) { P.ui.push(setTimeout(fn, Math.max(0, ms))); }
   function pump() {
     if (!P.on) return;
+    if (P.buf || P.ext) { pumpBuffer(); return; }
     const b = BEATS[P.id] || BEATS.oldschool;
     const six = 60 / (b.bpm * P.speed) / 4;
     while (P.next < ac.currentTime + 0.12) {
@@ -1535,7 +1611,11 @@ const Sound = (function () {
     P.bars = clamp(o.bars || 4, LIMITS.minBars, LIMITS.maxBars);
     P.loop = o.loop !== false;
     P.cb = { count: o.onCount, beat: o.onBeat, end: o.onEnd };
-    P.step = o.countIn === false ? 0 : -16;
+    P.buf = o.buffer || null;
+    P.ext = o.ext || null;
+    P.bufBpm = clamp(Number(o.bpm) || 96, 50, 200);
+    P.src = null;
+    P.step = o.countIn === false ? 0 : ((P.buf || P.ext) ? -4 : -16);
     P.ending = false;
     P.on = true;
     P.next = ac.currentTime + 0.06;
@@ -1550,6 +1630,9 @@ const Sound = (function () {
     P.timer = null;
     P.ui.forEach(clearTimeout);
     P.ui = [];
+    if (P.src) { try { P.src.stop(); } catch (_) { /* 이미 멈춤 */ } P.src = null; }
+    P.buf = null;
+    if (P.ext) { P.ext.stop(); P.ext = null; }
     if (P.stepFn) P.stepFn(-1);
     const end = P.cb.end;
     P.cb = {};
@@ -1586,6 +1669,9 @@ const Sound = (function () {
     boot, play, stop, renderLoop, V, noiseHit,
     get ctx() { boot(); return ac; },
     get noise() { boot(); return noise; },
+    output: () => { boot(); return bus; },
+    // 반주 소리를 녹음용 스트림으로 함께 보내기
+    tapTo: (dest) => { boot(); comp.connect(dest); return () => { try { comp.disconnect(dest); } catch (_) { /* 이미 끊김 */ } }; },
     playing: () => P.on,
     setSpeed: (v) => { P.speed = roundSpeed(v); },
     setLoop: (v) => { P.loop = !!v; },
@@ -1683,7 +1769,9 @@ const state = {
   song: { title: '', beat: 'oldschool', hex: DEFAULT_HEX, speed: 1, bars: blankBars(4), voice: false, pitch: 1 },
   ui: { step: 0, target: [0, 0], previewing: false, practicing: false, loop: true, ideaTopic: '급식', ideaIdx: 0 },
   helper: { topic: '급식', scheme: 'AABB', undo: null },
-  teacher: { days: 3, numOnly: false, link: '', list: [] }
+  teacher: { days: 3, numOnly: false, link: '', list: [] },
+  mix: null,
+  rap: null
 };
 
 function readClass(raw) {
@@ -1697,6 +1785,31 @@ function readClass(raw) {
   const board = raw.w ? safeUrl(raw.w) : '';
   if (board === null) return null;
   return { className: cleanTrim(raw.c, LIMITS.classLen), salt, hash, board, exp: exp * 1000, numOnly: raw.o === 1 };
+}
+function readRecipe(r) {
+  if (!r || typeof r !== 'object' || r.v !== 1) return null;
+  const num = (x, a, b) => Number.isFinite(x) && x >= a && x <= b;
+  if (!num(r.bpm, 60, 160) || !num(r.dur, 500, 200000)) return null;
+  if (!BEAT_IDS.includes(r.a) || !BEAT_IDS.includes(r.b)) return null;
+  if (!Array.isArray(r.ev) || r.ev.length > 6000) return null;
+  const pair = (arr, a, b) => Array.isArray(arr) && arr.length === 2 && arr.every((x) => num(x, a, b));
+  const ev = [];
+  for (const e of r.ev) {
+    if (!Array.isArray(e) || e.length !== 4) return null;
+    const [dt, code, deck, v] = e;
+    if (!Number.isInteger(dt) || dt < 0 || dt > 200000 || !Number.isInteger(code) || code < 0 || code > 12 || !Number.isInteger(deck) || deck < -1 || deck > 1) return null;
+    if (code === 9 ? !(Array.isArray(v) && v.length === 2 && v.every((x) => Number.isInteger(x) && Math.abs(x) < 200000)) : !num(v, -1, 100)) return null;
+    ev.push([dt, code, deck, code === 9 ? [v[0], v[1]] : v]);
+  }
+  const out = {
+    v: 1, bpm: r.bpm, dur: r.dur, a: r.a, b: r.b, ev,
+    x: num(r.x, 0, 100) ? r.x : 50, g: num(r.g, 0, 100) ? r.g : 80,
+    vol: pair(r.vol, 0, 100) ? r.vol.slice() : [80, 80],
+    f: pair(r.f, 0, 100) ? r.f.slice() : [100, 100],
+    e: pair(r.e, 0, 1) ? r.e.slice() : [0, 0]
+  };
+  if (isHex16(r.h)) out.h = r.h;
+  return out;
 }
 function readSong(raw, needExp) {
   if (!raw || typeof raw !== 'object') return null;
@@ -1728,7 +1841,11 @@ function readSong(raw, needExp) {
     title: cleanTrim(raw.t, LIMITS.titleLen) || '제목 없는 랩',
     beat, hex, speed: roundSpeed(sp), bars, exp,
     voice: raw.a === 1,
-    pitch: [0, 1, 2].includes(raw.vp) ? raw.vp : 1
+    pitch: [0, 1, 2].includes(raw.vp) ? raw.vp : 1,
+    ...(function () {
+      const dj = raw.dj ? readRecipe(raw.dj) : null;
+      return dj ? { beat: 'mix', dj, mixBpm: dj.bpm, fallback: beat } : {};
+    })()
   };
 }
 function songPayload() {
@@ -1740,23 +1857,31 @@ function songPayload() {
     m: c && c.numOnly ? '' : state.me.nick,
     o: c && c.numOnly ? 1 : 0,
     t: cleanTrim(state.song.title, LIMITS.titleLen) || '제목 없는 랩',
-    b: state.song.beat,
-    x: state.song.beat === 'custom' ? state.song.hex : undefined,
+    b: linkBeat(),
+    x: linkBeat() === 'custom' ? state.song.hex : undefined,
     p: state.song.speed,
     l: state.song.bars.map((r) => r.map((w) => clean(w, LIMITS.wordLen))),
     a: state.song.voice ? 1 : 0,
     vp: state.song.pitch,
+    dj: state.song.beat === 'mix' && state.mix && state.mix.recipe ? recipeOut(state.mix.recipe) : undefined,
     e: Math.floor((c ? c.exp : Date.now() + LIMITS.maxDays * 864e5) / 1000)
   };
+}
+function recipeOut(r) { return r; }
+function linkBeat() {
+  if (state.song.beat !== 'mix') return state.song.beat;
+  return state.mix && BEAT_IDS.includes(state.mix.fallback) ? state.mix.fallback : 'oldschool';
 }
 function nameTag(s) {
   const who = s.numOnly || !s.nick ? `${s.num}번` : `${s.num}번 ${s.nick}`;
   return s.className ? `${s.className} · ${who}` : who;
 }
-function beatLabel(id, speed) {
-  const b = BEATS[id];
+function beatLabel(id, speed, bpm) {
+  if (id === 'mix') return `🎧 내 DJ 믹스 · ${Math.round(bpm || (state.mix ? state.mix.bpm : 0))} BPM`;
+  const b = BEATS[id] || BEATS.oldschool;
   return `${b.emoji} ${b.name} · ${Math.round(b.bpm * (speed || 1))} BPM`;
 }
+function studioBeatIds() { return state.mix ? BEAT_IDS.concat(['mix']) : BEAT_IDS; }
 
 /* ---------------- 7. 화면 전환 ---------------- */
 const SCREENS = ['v-home', 'v-teacher', 'v-join', 'v-studio', 'v-show', 'v-gone'];
@@ -1897,10 +2022,23 @@ async function loadFiles(files) {
   const ok = [];
   const bad = [];
   for (const f of Array.from(files || [])) {
-    if (f.size > 100000) { bad.push(f.name); continue; }
+    if (f.size > 12000000) { bad.push(f.name); continue; }
     try {
-      const song = readSong(JSON.parse(await f.text()), false);
-      if (song) ok.push(song); else bad.push(f.name);
+      const raw = JSON.parse(await f.text());
+      const isMix = raw && raw.b === 'mix';
+      const song = readSong(isMix ? Object.assign({}, raw, { b: BEAT_IDS.includes(raw.fb) ? raw.fb : 'oldschool' }) : raw, false);
+      if (!song) { bad.push(f.name); continue; }
+      if (isMix && typeof raw.mx === 'string' && raw.mx.length < 16000000) {
+        try {
+          const bytes = b64ToBytes(raw.mx);
+          const buf = await new Promise((res, rej) => {
+            const pr = Sound.ctx.decodeAudioData(bytes.buffer, res, rej);
+            if (pr && pr.then) pr.then(res, rej);
+          });
+          Object.assign(song, { beat: 'mix', mixBuffer: buf, mixBpm: clamp(Number(raw.mxb) || 96, 50, 200), mixB64: raw.mx, mixMime: raw.mxt || '', fallback: raw.fb });
+        } catch (_) { bad.push(`${f.name}(믹스 소리는 이 브라우저에서 못 열어 기본 비트로 재생)`); }
+      }
+      ok.push(song);
     } catch (_) { bad.push(f.name); }
   }
   if (bad.length) { err.textContent = `읽지 못한 파일: ${bad.join(', ')}`; err.classList.remove('hidden'); }
@@ -1911,7 +2049,7 @@ async function loadFiles(files) {
   const pl = empty($('t-pl'));
   ok.forEach((s, i) => {
     pl.appendChild(h('div', { cls: 'pl-item' },
-      h('div', null, h('b', { text: `${nameTag(s)} — ${s.title}` }), h('div', { cls: 'hint small', text: `${beatLabel(s.beat, s.speed)} · ${s.bars.length}줄` })),
+      h('div', null, h('b', { text: `${nameTag(s)} — ${s.title}` }), h('div', { cls: 'hint small', text: `${beatLabel(s.beat, s.speed, s.mixBpm)} · ${s.bars.length}줄` })),
       h('button', { cls: 'btn sm', type: 'button', text: '▶ 이것부터', on: { click: () => openStageOverlay(ok, i) } })));
   });
   $('t-pl-wrap').classList.remove('hidden');
@@ -1944,7 +2082,7 @@ function loadDraft() {
     const raw = draftKey() && sessionStorage.getItem(draftKey());
     if (!raw) return false;
     const d = JSON.parse(raw);
-    const test = readSong({ b: d.beat, x: d.hex, n: 1, l: d.bars, p: d.speed, t: d.title }, false);
+    const test = readSong({ b: d.beat === 'mix' ? 'oldschool' : d.beat, x: d.hex, n: 1, l: d.bars, p: d.speed, t: d.title }, false);
     if (!test) return false;
     state.song = { title: d.title || '', beat: test.beat, hex: isHex16(d.hex) ? d.hex : DEFAULT_HEX, speed: test.speed, bars: test.bars, voice: !!d.voice, pitch: [0, 1, 2].includes(d.pitch) ? d.pitch : 1 };
     return true;
@@ -1997,6 +2135,7 @@ function resetPlayUI() {
 function stopSound() { Sound.stop(true); resetPlayUI(); }
 
 function setStep(i) {
+  if (typeof Rap !== 'undefined' && Rap.rec && Rap.rec.state === 'recording') stopRap();
   stopSound();
   state.ui.step = i;
   [0, 1, 2].forEach((k) => {
@@ -2011,8 +2150,8 @@ function setStep(i) {
 // 비트 고르기
 function renderBeats() {
   const wrap = empty($('s-beats'));
-  BEAT_IDS.forEach((id) => {
-    const b = BEATS[id];
+  studioBeatIds().forEach((id) => {
+    const b = id === 'mix' ? { emoji: '🎧', name: '내 DJ 믹스', bpm: state.mix.bpm, custom: true } : BEATS[id];
     wrap.appendChild(h('button', {
       cls: `beat${state.song.beat === id ? ' on' : ''}${b.custom ? ' custom' : ''}`, type: 'button',
       'aria-pressed': state.song.beat === id ? 'true' : 'false',
@@ -2022,14 +2161,15 @@ function renderBeats() {
   const pc = $('p-beats');
   if (pc) {
     empty(pc);
-    BEAT_IDS.forEach((id) => pc.appendChild(h('button', { cls: `chip${state.song.beat === id ? ' on' : ''}`, type: 'button', text: `${BEATS[id].emoji} ${BEATS[id].name}`, on: { click: () => selectBeat(id) } })));
+    studioBeatIds().forEach((id) => pc.appendChild(h('button', { cls: `chip${state.song.beat === id ? ' on' : ''}`, type: 'button', text: id === 'mix' ? '🎧 내 DJ 믹스' : `${BEATS[id].emoji} ${BEATS[id].name}`, on: { click: () => selectBeat(id) } })));
   }
   refreshSpeed();
 }
 function selectBeat(id) {
   state.song.beat = id;
   Sound.setHex(state.song.hex);
-  Sound.setBeat(id);
+  if (id !== 'mix') Sound.setBeat(id);
+  if (state.ui.previewing || state.ui.practicing) stopSound();
   renderBeats();
   if (state.ui.step === 1) $('p-info').textContent = beatLabel(id, state.song.speed);
   saveDraft();
@@ -2039,10 +2179,10 @@ function refreshSpeed() {
   const txt = `${sp.toFixed(2)}x`;
   $('s-speed').textContent = txt;
   $('p-speed').textContent = txt;
-  const b = BEATS[state.song.beat];
-  $('s-bpm').textContent = `${Math.round(b.bpm * sp)} BPM`;
-  ['s-slow', 'p-slow'].forEach((x) => { $(x).disabled = sp <= LIMITS.minSpeed + 0.001; });
-  ['s-fast', 'p-fast'].forEach((x) => { $(x).disabled = sp >= LIMITS.maxSpeed - 0.001; });
+  const isMix = state.song.beat === 'mix' && state.mix;
+  $('s-bpm').textContent = isMix ? `${Math.round(state.mix.bpm)} BPM` : `${Math.round(BEATS[state.song.beat].bpm * sp)} BPM`;
+  ['s-slow', 'p-slow'].forEach((x) => { $(x).disabled = isMix || sp <= LIMITS.minSpeed + 0.001; });
+  ['s-fast', 'p-fast'].forEach((x) => { $(x).disabled = isMix || sp >= LIMITS.maxSpeed - 0.001; });
   if ($('p-info')) $('p-info').textContent = beatLabel(state.song.beat, sp);
 }
 function changeSpeed(d) {
@@ -2051,12 +2191,20 @@ function changeSpeed(d) {
   refreshSpeed();
   saveDraft();
 }
+function studioBacking() {
+  if (state.song.beat === 'mix' && state.mix) return { beat: 'mix', buffer: state.mix.buffer, bpm: state.mix.bpm };
+  return { beat: state.song.beat, hex: state.song.hex };
+}
+function backingBpm(beat, speed, mixBpm) {
+  if (beat === 'mix') return mixBpm || (state.mix ? state.mix.bpm : 96);
+  return (BEATS[beat] || BEATS.oldschool).bpm * (speed || 1);
+}
 function togglePreview() {
   if (state.ui.previewing) { stopSound(); return; }
   stopSound();
   state.ui.previewing = true;
   $('s-preview').textContent = '■ 그만 듣기';
-  Sound.play({ beat: state.song.beat, hex: state.song.hex, speed: state.song.speed, bars: 4, loop: true, countIn: false, onEnd: resetPlayUI });
+  Sound.play(Object.assign(studioBacking(), { speed: state.song.speed, bars: 4, loop: true, countIn: false, onEnd: resetPlayUI }));
 }
 
 // 나만의 비트
@@ -2338,17 +2486,21 @@ function paintPractice(playing, count, bar, beat) {
 }
 function togglePractice() {
   if (state.ui.practicing) { stopSound(); return; }
+  runPractice(state.ui.loop, resetPlayUI);
+}
+function runPractice(loop, onEnd) {
   stopSound();
   state.ui.practicing = true;
   paintPractice(true, 1, -1, -1);
   if (state.song.voice) Voice.warm();
-  Sound.play({
-    beat: state.song.beat, hex: state.song.hex, speed: state.song.speed, bars: state.song.bars.length,
-    loop: state.ui.loop, countIn: true,
+  const bpm = backingBpm(state.song.beat, state.song.speed);
+  Sound.play(Object.assign(studioBacking(), {
+    speed: state.song.speed, bars: state.song.bars.length,
+    loop, countIn: true,
     onCount: (n) => { if (n > 0) { paintPractice(true, n, -1, -1); if (state.song.voice) sayCount(n, state.song.pitch); } },
-    onBeat: (bar, beat) => { paintPractice(true, 0, bar, beat); if (state.song.voice) sayWord(state.song.bars[bar] && state.song.bars[bar][beat], state.song.beat, state.song.speed, state.song.pitch); },
-    onEnd: resetPlayUI
-  });
+    onBeat: (bar, beat) => { paintPractice(true, 0, bar, beat); if (state.song.voice) sayWord(state.song.bars[bar] && state.song.bars[bar][beat], bpm, state.song.pitch); },
+    onEnd
+  }));
 }
 function currentSong() {
   const c = state.cls;
@@ -2357,7 +2509,12 @@ function currentSong() {
     title: cleanTrim(state.song.title, LIMITS.titleLen) || '제목 없는 랩',
     beat: state.song.beat, hex: state.song.beat === 'custom' ? state.song.hex : null,
     speed: state.song.speed, bars: state.song.bars.map((r) => r.slice()),
-    voice: state.song.voice, pitch: state.song.pitch
+    voice: state.song.voice, pitch: state.song.pitch,
+    mixBuffer: state.song.beat === 'mix' && state.mix ? state.mix.buffer : null,
+    mixBpm: state.mix ? state.mix.bpm : 0,
+    mixBlob: state.song.beat === 'mix' && state.mix ? state.mix.blob : null,
+    fallback: state.mix ? state.mix.fallback : 'oldschool',
+    dj: state.song.beat === 'mix' && state.mix && state.mix.recipe ? readRecipe(recipeOut(state.mix.recipe)) : null
   };
 }
 
@@ -2369,31 +2526,46 @@ function renderSubmit() {
   tags.append(
     h('span', { cls: 'tag', text: nameTag({ className: c ? c.className : '', num: state.me.num, nick: state.me.nick, numOnly: c && c.numOnly }) }),
     h('span', { cls: 'tag teal', text: beatLabel(state.song.beat, state.song.speed) }),
+
     h('span', { cls: 'tag pink', text: `${state.song.bars.length}줄` }),
     state.song.voice ? h('span', { cls: 'tag blue', text: '🤖 AI 목소리로 발표' }) : null);
   $('u-title').textContent = cleanTrim(state.song.title, LIMITS.titleLen) || '제목 없는 랩';
   const ok = hasLyrics();
   $('u-empty').classList.toggle('hidden', ok);
   $('u-copy').disabled = !ok;
-  $('u-save').disabled = !ok;
+
   $('u-copied').classList.add('hidden');
   $('u-manual').classList.add('hidden');
   const board = $('u-board');
   if (c && c.board) { board.href = c.board; board.classList.remove('hidden'); } else board.classList.add('hidden');
   $('u-until').textContent = c ? `발표 링크는 ${whenText(c.exp)}까지 열려요.` : '';
+  const note = $('u-mix-note');
+  note.textContent = '🎧 DJ 믹스도 발표 링크에 함께 담겨요. 링크를 열면 내 믹스가 그대로 다시 연주돼요.';
+  note.classList.toggle('hidden', !(state.song.beat === 'mix' && state.mix && state.mix.recipe));
 }
-function songFile(song) {
-  return {
+async function songFile(song) {
+  const isMix = song.beat === 'mix' && song.mixB64 && !song.dj;
+  const fb = song.fallback && BEAT_IDS.includes(song.fallback) ? song.fallback : 'oldschool';
+  const f = {
     app: 'rap-gongjakso', v: 1, savedAt: new Date().toISOString(),
     c: song.className, n: song.num, m: song.numOnly ? '' : song.nick, o: song.numOnly ? 1 : 0,
-    t: song.title, b: song.beat, x: song.hex || undefined, p: song.speed, l: song.bars,
+    t: song.title, b: isMix ? 'mix' : (song.beat === 'mix' ? fb : song.beat), x: song.hex || undefined, p: song.speed, l: song.bars,
     a: song.voice ? 1 : 0, vp: song.pitch === undefined ? 1 : song.pitch
   };
+  if (song.dj) { f.b = fb; f.dj = recipeOut(song.dj); }
+  if (isMix) {
+    f.fb = fb;
+    f.mxb = song.mixBpm;
+    f.mxt = song.mixMime || (song.mixBlob ? song.mixBlob.type : '');
+    f.mx = song.mixB64 || await blobToB64(song.mixBlob);
+  }
+  return f;
 }
-function saveSongFile(song) {
+async function saveSongFile(song) {
   const name = `${song.num}번${song.numOnly ? '' : safeFilePart(song.nick)}_${safeFilePart(song.title) || '랩'}.json`;
-  downloadBlob(new Blob([JSON.stringify(songFile(song), null, 2)], { type: 'application/json' }), name);
-  toast(`${name} 파일로 저장했어요.`);
+  const data = await songFile(song);
+  downloadBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), name);
+  toast(data.mx ? `${name} 파일로 저장했어요. (DJ 믹스 포함)` : `${name} 파일로 저장했어요.`);
 }
 function initSteps() {
   [0, 1, 2].forEach((k) => $(`s-step-${k}`).addEventListener('click', () => setStep(k)));
@@ -2428,20 +2600,15 @@ function initSteps() {
       $('u-manual-in').select();
     }
   });
-  $('u-save').addEventListener('click', () => {
-    const s = currentSong();
-    s.numOnly = !!(state.cls && state.cls.numOnly);
-    saveSongFile(s);
-  });
+
 }
 
 
 /* ---------------- 10-B. AI 목소리로 읽어 주기 ---------------- */
-function sayWord(word, beatId, speed, pitch) {
+function sayWord(word, bpm, pitch) {
   const w = String(word || '').trim();
   if (!w) return;
-  const b = BEATS[beatId] || BEATS.oldschool;
-  Voice.speak(w, { rate: Voice.rateFor(b.bpm, speed), pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
+  Voice.speak(w, { rate: Voice.rateFor(bpm, 1), pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
 }
 function sayCount(n, pitch) {
   if (n >= 1 && n <= 4) Voice.speak(COUNT_WORDS[n - 1], { rate: 1.3, pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
@@ -2476,6 +2643,105 @@ function initVoice() {
   $('p-voice-pick').addEventListener('change', () => { Voice.choose($('p-voice-pick').value); sayLine(['안녕', '나는', 'AI', '래퍼야'], state.song.pitch); });
   $('p-voice-test').addEventListener('click', () => sayLine(state.song.bars.find((r) => r.some((w) => w.trim())), state.song.pitch));
   Voice.onChange(() => { if (state.view === 'studio') paintVoice(); });
+}
+
+/* ---------------- 10-C. DJ 믹스를 내 랩 비트로 & 내 랩 녹음 ---------------- */
+function useDjMix(mix) {
+  if (mix.recipe) mix.recipe = readRecipe(mix.recipe);
+  state.mix = mix;
+  state.song.beat = 'mix';
+  saveDraft();
+  if (state.view === 'studio') {
+    setStep(1);
+    toast('DJ 믹스를 내 랩 비트로 정했어요! ▶로 연습하거나 🎙️로 녹음해 보세요.');
+  }
+}
+const Rap = { rec: null, stream: null, untap: null, nodes: [], timer: null, start: 0, chunks: [], ext: 'webm' };
+function paintRap(recording) {
+  $('r-start').disabled = recording;
+  $('r-start').classList.toggle('recording', recording);
+  $('r-stop').disabled = !recording;
+
+  $('p-play').disabled = recording;
+}
+async function startRap() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    toast('이 브라우저에서는 녹음할 수 없어요. 크롬이나 엣지에서 https 주소로 열어 주세요.');
+    return;
+  }
+  if (!hasLyrics()) { toast('먼저 가사를 써 주세요!'); return; }
+  stopSound();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (_) {
+    toast('마이크를 쓸 수 없어요. 주소창 옆 자물쇠에서 마이크를 허용해 주세요.');
+    return;
+  }
+  const ac = Sound.ctx;
+  const dest = ac.createMediaStreamDestination();
+  const mic = ac.createMediaStreamSource(stream);
+  const micGain = ac.createGain();
+  micGain.gain.value = 1.6;
+  mic.connect(micGain);
+  micGain.connect(dest);
+  Rap.untap = Sound.tapTo(dest);
+  Rap.nodes = [mic, micGain];
+  Rap.stream = stream;
+  const [mime, ext] = pickAudioMime();
+  Rap.ext = ext;
+  Rap.chunks = [];
+  try {
+    Rap.rec = mime ? new MediaRecorder(dest.stream, { mimeType: mime }) : new MediaRecorder(dest.stream);
+  } catch (_) {
+    cleanupRap();
+    toast('녹음을 시작할 수 없어요.');
+    return;
+  }
+  Rap.rec.ondataavailable = (e) => { if (e.data && e.data.size) Rap.chunks.push(e.data); };
+  Rap.rec.onstop = () => {
+    const blob = new Blob(Rap.chunks, { type: Rap.rec.mimeType || 'audio/webm' });
+    if (state.rap && state.rap.url) URL.revokeObjectURL(state.rap.url);
+    state.rap = { blob, url: URL.createObjectURL(blob), ext: Rap.ext };
+    const pl = $('r-player');
+    pl.src = state.rap.url;
+    pl.classList.remove('hidden');
+    paintRap(false);
+    toast('녹음 끝! 들어 보며 고칠 점을 찾아봐요. 제출은 발표 링크로 해요.');
+  };
+  Rap.rec.start(250);
+  Rap.start = performance.now();
+  Rap.timer = setInterval(() => {
+    const sec = (performance.now() - Rap.start) / 1000;
+    $('r-time').textContent = fmtClock(sec);
+    if (sec >= 180) stopRap();
+  }, 250);
+  paintRap(true);
+  // 반주 + 가사 안내를 한 바퀴 돌리고, 끝나면 녹음도 끝
+  runPractice(false, () => { resetPlayUI(); setTimeout(stopRap, 700); });
+}
+function cleanupRap() {
+  if (Rap.timer) { clearInterval(Rap.timer); Rap.timer = null; }
+  if (Rap.untap) { Rap.untap(); Rap.untap = null; }
+  Rap.nodes.forEach((n) => { try { n.disconnect(); } catch (_) { /* noop */ } });
+  Rap.nodes = [];
+  if (Rap.stream) { Rap.stream.getTracks().forEach((t) => t.stop()); Rap.stream = null; }
+}
+function stopRap() {
+  if (!Rap.rec || Rap.rec.state === 'inactive') return;
+  stopSound();
+  Rap.rec.stop();
+  cleanupRap();
+}
+function saveRap() {
+  if (!state.rap) return;
+  downloadBlob(state.rap.blob, `${state.me.num}번_${safeFilePart(state.song.title) || '랩'}_랩녹음.${state.rap.ext}`);
+  toast('랩 녹음 파일을 저장했어요! 게시판에 올려 보세요.');
+}
+function initRap() {
+  $('r-start').addEventListener('click', startRap);
+  $('r-stop').addEventListener('click', stopRap);
+
 }
 
 /* ---------------- 11. 발표 무대 ---------------- */
@@ -2533,14 +2799,14 @@ function mountStage(mount, opt) {
   root.appendChild(h('div', { cls: 'stage-bottom' }, playBtn, loopBtn, h('span', { cls: 'hint', style: 'color:#9aa0bb', text: '스페이스바: 시작/멈춤' })));
 
   function paint() {
-    empty(tags).append(h('span', { cls: 'stag', text: nameTag(song) }), h('span', { cls: 'stag', text: beatLabel(song.beat, speed) }));
+    empty(tags).append(h('span', { cls: 'stag', text: nameTag(song) }), h('span', { cls: 'stag', text: beatLabel(song.beat, speed, song.mixBpm) }));
     title.textContent = song.title;
     voiceBtn.textContent = voiceOn ? '🤖 AI 목소리 켜짐' : '🤖 AI 목소리 꺼짐';
     voiceBtn.classList.toggle('on', voiceOn);
     voiceSel.classList.toggle('hidden', !voiceOn);
     spVal.textContent = `${speed.toFixed(2)}x`;
-    spDown.disabled = speed <= LIMITS.minSpeed + 0.001;
-    spUp.disabled = speed >= LIMITS.maxSpeed - 0.001;
+    spDown.disabled = song.beat === 'mix' || speed <= LIMITS.minSpeed + 0.001;
+    spUp.disabled = song.beat === 'mix' || speed >= LIMITS.maxSpeed - 0.001;
     playBtn.textContent = playing ? '■ 멈추기' : '▶ 처음부터 시작';
     pop.textContent = count > 0 ? `준비… ${count}` : (playing ? '🎤' : '');
     pop.classList.toggle('idle', count === 0);
@@ -2565,15 +2831,30 @@ function mountStage(mount, opt) {
     }
   }
   function stopPlay() { Sound.stop(true); playing = false; count = 0; beat = -1; bar = 0; paint(); }
-  function start() {
+  async function start() {
     if (playing) { stopPlay(); return; }
     playing = true; count = 1; bar = 0; beat = -1;
     if (voiceOn) Voice.warm();
     paint();
+    const isMix = song.beat === 'mix' && (song.mixBuffer || song.dj);
+    const base = song.beat === 'mix' ? (song.fallback && BEATS[song.fallback] ? song.fallback : 'oldschool') : song.beat;
+    const bpm = backingBpm(isMix ? 'mix' : base, speed, song.mixBpm);
+    let ext = null;
+    if (isMix && !song.mixBuffer) {
+      if (!song._player) {
+        playBtn.textContent = '🎧 DJ 믹스 준비 중…';
+        playBtn.disabled = true;
+        try { song._player = await DJBooth.prepare(song.dj); } catch (_) { song._player = null; }
+        playBtn.disabled = false;
+        if (!playing) return;
+      }
+      ext = song._player;
+    }
     Sound.play({
-      beat: song.beat, hex: song.hex, speed, bars: song.bars.length, loop, countIn: true,
+      beat: isMix ? 'mix' : base, hex: song.hex, buffer: isMix ? song.mixBuffer || null : null, ext, bpm: song.mixBpm,
+      speed, bars: song.bars.length, loop, countIn: true,
       onCount: (n) => { if (n > 0) { count = n; paint(); if (voiceOn) sayCount(n, song.pitch); } },
-      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); if (voiceOn) sayWord(song.bars[b2] && song.bars[b2][bt], song.beat, speed, song.pitch); },
+      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); if (voiceOn) sayWord(song.bars[b2] && song.bars[b2][bt], bpm, song.pitch); },
       onEnd: () => { playing = false; count = 0; beat = -1; bar = 0; paint(); }
     });
   }
@@ -2645,6 +2926,7 @@ function boot() {
   initHelper();
   initSteps();
   initVoice();
+  initRap();
   initDJ();
   window.addEventListener('hashchange', route);
   route();
@@ -2688,6 +2970,26 @@ document.addEventListener('DOMContentLoaded', boot);
       let recUrl = '';
       let recExt = 'webm';
       let keyHandler = null;
+      let recUi = null;
+      let bpmLock = () => {};
+      /* ---- 믹스 악보: 녹음하는 동안 DJ 동작을 시간과 함께 기록 ---- */
+      // 코드: 0 크로스페이더, 1 덱 소리, 2 필터, 3 에코, 4 재생, 5 멈춤, 6 처음으로, 7 효과음,
+      //       8 스크래치 시작, 9 스크래치 움직임, 10 스크래치 끝, 11 비트 바꾸기, 12 전체 소리
+      const MAX_EVENTS = 6000;
+      let evLog = null;
+      function logEv(code, deck, value) {
+        if (!evLog || !cap) return;
+        const t = Math.max(0, Math.round((ctx.currentTime - evLog.t0) * 1000));
+        const last = evLog.ev[evLog.ev.length - 1];
+        if (last && [0, 1, 2, 12].includes(code) && last[1] === code && last[2] === deck && t - last.abs < 60) {
+          last[3] = value;
+          return;
+        }
+        if (evLog.ev.length >= MAX_EVENTS) { evLog.full = true; return; }
+        const item = [t, code, deck, value];
+        item.abs = t;
+        evLog.ev.push(item);
+      }
 
       function audio() {
         ctx = Sound.ctx;
@@ -2713,8 +3015,8 @@ document.addEventListener('DOMContentLoaded', boot);
         return BEAT_IDS.map((id) => ({ id, name: `${BEATS[id].emoji} ${BEATS[id].name}` }));
       }
 
-      async function getLoop(trackId) {
-        const hex = trackId === 'custom' ? (state.song.hex || DEFAULT_HEX) : '';
+      async function getLoop(trackId, hexOverride) {
+        const hex = trackId === 'custom' ? (hexOverride || state.song.hex || DEFAULT_HEX) : '';
         const key = trackId + '|' + hex;
         if (loopCache[key]) return loopCache[key];
         const res = await Sound.renderLoop(trackId, hex, 4);
@@ -2779,15 +3081,15 @@ document.addEventListener('DOMContentLoaded', boot);
         d.delay.delayTime.setValueAtTime(Math.min(1.9, (60 / masterBpm) * 0.75), ctx.currentTime);
       }
 
-      function startSource(d, offset) {
+      function startSource(d, offset, when) {
         const src = ctx.createBufferSource();
         src.buffer = d.loop.buffer;
         src.loop = true;
         src.playbackRate.value = d.rate;
         src.connect(d.input);
-        src.start(0, Math.max(0, Math.min(d.loop.loopSec - 0.001, offset)));
+        src.start(when || 0, Math.max(0, Math.min(d.loop.loopSec - 0.001, offset)));
         d.src = src;
-        d.startCtx = ctx.currentTime;
+        d.startCtx = when || ctx.currentTime;
         d.startOff = offset;
       }
 
@@ -2828,16 +3130,16 @@ document.addEventListener('DOMContentLoaded', boot);
         const was = d.playing;
         pause(d);
         d.trackId = trackId;
-        d.ui.status.textContent = '비트 준비 중…';
+        if (d.ui.status) d.ui.status.textContent = '비트 준비 중…';
         try {
           d.loop = await getLoop(trackId);
         } catch (_) {
-          d.ui.status.textContent = '이 브라우저에서는 준비할 수 없어요';
+          if (d.ui.status) d.ui.status.textContent = '이 브라우저에서는 준비할 수 없어요';
           return;
         }
         d.pausedPos = 0;
         updateRate(d);
-        d.ui.status.textContent = '준비 완료';
+        if (d.ui.status) d.ui.status.textContent = '준비 완료';
         if (was) play(d);
         renderDeckUI(d);
       }
@@ -2894,6 +3196,7 @@ document.addEventListener('DOMContentLoaded', boot);
           pause(d);
           d.pausedPos = d.scratchPos;
           d.scratching = true;
+          logEv(8, deckIdx(d), wasPlaying ? 1 : 0);
           lastAngle = angleOf(ev);
           lastT = performance.now();
           d.lastMove = lastT;
@@ -2907,7 +3210,9 @@ document.addEventListener('DOMContentLoaded', boot);
           if (da < -Math.PI) da += Math.PI * 2;
           const now = performance.now();
           const dt = Math.max(0.008, (now - lastT) / 1000);
-          scratchMove(d, (da / (Math.PI * 2)) * SCRATCH_SEC_PER_TURN, dt);
+          const delta = (da / (Math.PI * 2)) * SCRATCH_SEC_PER_TURN;
+          scratchMove(d, delta, dt);
+          logEv(9, deckIdx(d), [Math.round(delta * 10000), Math.round(dt * 10000)]);
           lastAngle = a;
           lastT = now;
           d.lastMove = now;
@@ -2917,6 +3222,7 @@ document.addEventListener('DOMContentLoaded', boot);
           stopVoice(d);
           d.scratching = false;
           d.pausedPos = d.scratchPos;
+          logEv(10, deckIdx(d), 0);
           plat.classList.remove('grab');
           if (wasPlaying) play(d);
           renderDeckUI(d);
@@ -2951,10 +3257,14 @@ document.addEventListener('DOMContentLoaded', boot);
         o.start(t); o.stop(t + dur + 0.02);
         return o;
       }
-      function hitPad(id) {
+      function padHit(id) {
+        hitPad(id);
+        logEv(7, -1, PADS.findIndex((p) => p.id === id));
+      }
+      function hitPad(id, at, out) {
         audio();
-        const t = ctx.currentTime + 0.005;
-        const dest = djOut;
+        const t = at || ctx.currentTime + 0.005;
+        const dest = out || djOut;
         if (id === 'kick') tone(t, 'sine', 160, 42, 0.35, 0.95, dest);
         else if (id === 'clap') {
           [0, 0.012, 0.026].forEach((o, i) => noise(t + o, 'bandpass', 1450, 1, i === 2 ? 0.2 : 0.03, 0.7, dest));
@@ -2994,74 +3304,228 @@ document.addEventListener('DOMContentLoaded', boot);
         }
       }
 
-      /* ---- 녹음 ---- */
-      function pickMime() {
-        if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
-        const list = [['audio/webm;codecs=opus', 'webm'], ['audio/webm', 'webm'], ['audio/mp4', 'm4a'], ['audio/ogg', 'ogg']];
-        for (let i = 0; i < list.length; i++) {
-          if (MediaRecorder.isTypeSupported(list[i][0])) { recExt = list[i][1]; return list[i][0]; }
-        }
-        return '';
+      /* ---- 믹스 녹음: 두 덱을 같은 첫 박에 맞춰 시작하고, 소리를 그대로 담기 ---- */
+      let cap = null;
+      let recBpm = 96;
+      let lastMix = null;
+      function startCapture(t0) {
+        const node = ctx.createScriptProcessor(4096, 2, 2);
+        const L = [];
+        const R = [];
+        node.onaudioprocess = (e) => {
+          const start = typeof e.playbackTime === 'number' ? e.playbackTime : ctx.currentTime;
+          const inL = e.inputBuffer.getChannelData(0);
+          const inR = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : inL;
+          let from = 0;
+          if (start < t0) from = Math.min(inL.length, Math.round((t0 - start) * ctx.sampleRate));
+          if (from >= inL.length) return;
+          L.push(inL.slice(from));
+          R.push(inR.slice(from));
+        };
+        const sink = ctx.createGain();
+        sink.gain.value = 0;
+        masterGain.connect(node);
+        node.connect(sink);
+        sink.connect(ctx.destination);
+        cap = { node, sink, L, R };
       }
-      function fmtTime(sec) {
-        const s = Math.floor(sec);
-        return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      function endCapture() {
+        if (!cap) return null;
+        try { masterGain.disconnect(cap.node); } catch (_) { /* noop */ }
+        cap.node.disconnect();
+        cap.sink.disconnect();
+        const len = cap.L.reduce((n, a) => n + a.length, 0);
+        const done = cap;
+        cap = null;
+        if (len < ctx.sampleRate * 2) return null;
+        const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+        let o = 0;
+        done.L.forEach((a, i) => { buf.getChannelData(0).set(a, o); buf.getChannelData(1).set(done.R[i], o); o += a.length; });
+        return buf;
       }
       function startRec(ui) {
         audio();
-        if (!recDest || !window.MediaRecorder) {
-          toast('이 브라우저는 녹음을 지원하지 않아요. 크롬이나 엣지를 써 주세요.');
-          return;
-        }
-        const mime = pickMime();
-        try {
-          recorder = mime ? new MediaRecorder(recDest.stream, { mimeType: mime }) : new MediaRecorder(recDest.stream);
-        } catch (_) {
-          toast('녹음을 시작할 수 없어요.');
-          return;
-        }
-        recChunks = [];
-        recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
-        recorder.onstop = () => {
-          const blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
-          if (recUrl) URL.revokeObjectURL(recUrl);
-          recUrl = URL.createObjectURL(blob);
-          ui.player.src = recUrl;
-          ui.player.classList.remove('hidden');
-          ui.save.disabled = false;
-          ui.rec.disabled = false;
-          ui.stop.disabled = true;
-          ui.rec.classList.remove('recording');
+        if (!ctx.createScriptProcessor) { toast('이 브라우저는 녹음을 지원하지 않아요. 크롬이나 엣지를 써 주세요.'); return; }
+        if (!decks.some((d) => d.loop)) { toast('비트가 아직 준비 중이에요. 잠깐 뒤에 눌러 주세요.'); return; }
+        const t0 = ctx.currentTime + 0.15;
+        decks.forEach((d) => {
+          if (!d.loop) return;
+          if (d.scratching) { stopVoice(d); d.scratching = false; }
+          stopSource(d);
+          d.playing = false;
+          d.pausedPos = 0;
+          updateRate(d);
+          startSource(d, 0, t0);
+          d.playing = true;
+          renderDeckUI(d);
+        });
+        recBpm = masterBpm;
+        startCapture(t0);
+        bpmLock(true);
+        evLog = {
+          t0, ev: [], full: false,
+          init: {
+            a: decks[0].trackId, b: decks[1].trackId, x: Math.round(xfade * 100), g: Math.round(masterGain.gain.value * 100),
+            vol: decks.map((d) => Math.round((d.volume === undefined ? 0.8 : d.volume) * 100)),
+            f: decks.map((d) => (d.filterVal === undefined ? 100 : d.filterVal)),
+            e: decks.map((d) => (d.echoOn ? 1 : 0))
+          }
         };
-        recorder.start(250);
+        const [mime, ext] = pickAudioMime();
+        recExt = ext;
+        recorder = null;
+        recChunks = [];
+        if (recDest && window.MediaRecorder) {
+          try {
+            recorder = mime ? new MediaRecorder(recDest.stream, { mimeType: mime }) : new MediaRecorder(recDest.stream);
+            recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+            recorder.start(250);
+          } catch (_) { recorder = null; }
+        }
         recStart = performance.now();
         ui.rec.disabled = true;
         ui.rec.classList.add('recording');
         ui.stop.disabled = false;
         ui.save.disabled = true;
+        ui.use.classList.add('hidden');
+        ui.player.classList.add('hidden');
         recTimer = setInterval(() => {
           const sec = (performance.now() - recStart) / 1000;
-          ui.time.textContent = fmtTime(sec);
+          ui.time.textContent = fmtClock(sec);
           if (sec >= 180) stopRec(ui);
         }, 250);
       }
       function stopRec(ui) {
         if (recTimer) { clearInterval(recTimer); recTimer = null; }
-        if (recorder && recorder.state !== 'inactive') recorder.stop();
         ui.stop.disabled = true;
+        ui.rec.disabled = false;
+        ui.rec.classList.remove('recording');
+        const durMs = evLog ? Math.round((ctx.currentTime - evLog.t0) * 1000) : 0;
+        const buffer = endCapture();
+        decks.forEach(pause);
+        bpmLock(false);
+        let recipe = null;
+        if (evLog) {
+          let prev = 0;
+          const ev = evLog.ev.map((e) => { const d = e[0] - prev; prev = e[0]; return [d, e[1], e[2], e[3]]; });
+          const usesCustom = [evLog.init.a, evLog.init.b].includes('custom') || ev.some((e) => e[1] === 11 && BEAT_IDS[e[3]] === 'custom');
+          recipe = Object.assign({ v: 1, bpm: recBpm, dur: durMs, ev }, evLog.init);
+          if (usesCustom) recipe.h = state.song.hex || DEFAULT_HEX;
+          if (evLog.full) toast('동작이 너무 많아서 뒷부분 일부는 발표 링크에 담기지 않아요.');
+          evLog = null;
+        }
+        const finish = (blob) => {
+          if (!buffer) { toast('녹음이 너무 짧아요. 2초 넘게 녹음해 주세요.'); return; }
+          if (recUrl) URL.revokeObjectURL(recUrl);
+          recUrl = blob ? URL.createObjectURL(blob) : '';
+          lastMix = { buffer, blob, mime: blob ? blob.type : '', ext: recExt, bpm: recBpm, fallback: decks[0].trackId, recipe };
+          if (recUrl) { ui.player.src = recUrl; ui.player.classList.remove('hidden'); }
+          ui.save.disabled = !blob;
+          ui.save.classList.toggle('hidden', state.view === 'studio');
+          ui.use.classList.toggle('hidden', state.view !== 'studio');
+          toast(state.view === 'studio' ? '믹스 완성! [내 랩 비트로 쓰기]를 눌러 보세요.' : '믹스 완성! 파일로 저장할 수 있어요.');
+        };
+        if (recorder && recorder.state !== 'inactive') {
+          recorder.onstop = () => finish(new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' }));
+          recorder.stop();
+        } else finish(null);
       }
       function saveRec() {
         if (!recUrl) return;
         const d = new Date();
-        const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+        const stamp = `${d.getMonth() + 1}월${d.getDate()}일_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
         const who = state.view === 'studio' ? `${state.me.num}번_` : '';
         const a = document.createElement('a');
         a.href = recUrl;
-        a.download = `${who}DJ공연_${stamp}.${recExt}`;
+        a.download = `${who}DJ믹스_${stamp}.${recExt}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        toast('녹음 파일을 저장했어요!');
+        toast('믹스 파일을 저장했어요!');
+      }
+      function useMix() {
+        if (!lastMix) return;
+        useDjMix(lastMix);
+        close();
+      }
+
+      /* ---- 믹스 악보 다시 연주하기 (발표 무대용) ---- */
+      async function prepare(recipe) {
+        audio();
+        const ids = new Set([recipe.a, recipe.b]);
+        recipe.ev.forEach((e) => { if (e[1] === 11 && BEAT_IDS[e[3]]) ids.add(BEAT_IDS[e[3]]); });
+        const loops = {};
+        for (const id of ids) loops[id] = await getLoop(id, recipe.h);
+        let st = null;
+        function setDeckTrack(d, id) {
+          d.trackId = id;
+          d.loop = loops[id];
+          d.rate = recipe.bpm / d.loop.bpm;
+          d.delay.delayTime.value = Math.min(1.9, (60 / recipe.bpm) * 0.75);
+        }
+        function playAt(d, when) {
+          if (!d.loop || d.playing) return;
+          startSource(d, d.pausedPos, when);
+          d.playing = true;
+        }
+        function apply(e, at) {
+          const code = e[1];
+          const d = e[2] >= 0 ? st.decks[e[2]] : null;
+          const v = e[3];
+          if (code === 0) applyXfade(st.decks, v / 100, at);
+          else if (code === 1 && d) d.vol.gain.setTargetAtTime(v / 100, at, 0.02);
+          else if (code === 2 && d) d.filter.frequency.setTargetAtTime(180 * Math.pow(20000 / 180, v / 100), at, 0.02);
+          else if (code === 3 && d) d.wet.gain.setTargetAtTime(v ? 0.42 : 0, at, 0.03);
+          else if (code === 4 && d) playAt(d, at);
+          else if (code === 5 && d) pause(d);
+          else if (code === 6 && d) { const was = d.playing; pause(d); d.pausedPos = 0; if (was) playAt(d, at); }
+          else if (code === 7 && PADS[v]) hitPad(PADS[v].id, at, st.out);
+          else if (code === 8 && d) { d.wasPlaying = v === 1; d.scratchPos = deckPos(d); pause(d); d.pausedPos = d.scratchPos; d.scratching = true; d.lastMove = performance.now(); }
+          else if (code === 9 && d && d.scratching && Array.isArray(v)) { scratchMove(d, v[0] / 10000, Math.max(0.008, v[1] / 10000)); d.lastMove = performance.now(); }
+          else if (code === 10 && d) { stopVoice(d); d.scratching = false; d.pausedPos = d.scratchPos; if (d.wasPlaying) playAt(d, at); }
+          else if (code === 11 && d && loops[BEAT_IDS[v]]) { const was = d.playing; pause(d); setDeckTrack(d, BEAT_IDS[v]); d.pausedPos = 0; if (was) playAt(d, at); }
+          else if (code === 12) st.out.gain.setTargetAtTime(v / 100 * 1.0, at, 0.02);
+        }
+        function stop() {
+          if (!st) return;
+          clearInterval(st.timer);
+          st.decks.forEach((d) => { if (d.scratching) stopVoice(d); stopSource(d); d.playing = false; try { d.xf.disconnect(); } catch (_) { /* noop */ } });
+          st.out.disconnect();
+          st = null;
+        }
+        function start(t0) {
+          stop();
+          const out = ctx.createGain();
+          out.gain.value = (recipe.g === undefined ? 80 : recipe.g) / 100;
+          out.connect(Sound.ctx === ctx ? Sound.output() : ctx.destination);
+          const ds = [makeDeck('A', recipe.a), makeDeck('B', recipe.b)];
+          ds.forEach((d, i) => {
+            d.xf.disconnect();
+            d.xf.connect(out);
+            setDeckTrack(d, i === 0 ? recipe.a : recipe.b);
+            d.vol.gain.value = (recipe.vol ? recipe.vol[i] : 80) / 100;
+            d.filter.frequency.value = 180 * Math.pow(20000 / 180, (recipe.f ? recipe.f[i] : 100) / 100);
+            d.wet.gain.value = recipe.e && recipe.e[i] ? 0.42 : 0;
+            d.pausedPos = 0;
+          });
+          st = { decks: ds, out, i: 0, abs: 0, t0, timer: null };
+          applyXfade(ds, (recipe.x === undefined ? 50 : recipe.x) / 100, t0);
+          ds.forEach((d) => playAt(d, t0));
+          st.timer = setInterval(() => {
+            if (!st) return;
+            const now = ctx.currentTime - st.t0;
+            while (st.i < recipe.ev.length) {
+              const e = recipe.ev[st.i];
+              const abs = st.abs + e[0];
+              if (abs / 1000 > now + 0.04) break;
+              apply(e, Math.max(ctx.currentTime, st.t0 + abs / 1000));
+              st.abs = abs;
+              st.i++;
+            }
+            st.decks.forEach((d) => { if (d.scratching && d.voice && performance.now() - d.lastMove > 70) stopVoice(d); });
+          }, 15);
+        }
+        return { start, stop, duration: recipe.dur / 1000, bpm: recipe.bpm };
       }
 
       /* ---- 화면 ---- */
@@ -3085,7 +3549,7 @@ document.addEventListener('DOMContentLoaded', boot);
           if (t.id === d.trackId) o.selected = true;
           sel.appendChild(o);
         });
-        sel.addEventListener('change', () => loadTrack(d, sel.value));
+        sel.addEventListener('change', () => { logEv(11, deckIdx(d), BEAT_IDS.indexOf(sel.value)); loadTrack(d, sel.value); });
         head.appendChild(sel);
         root.appendChild(head);
 
@@ -3107,12 +3571,13 @@ document.addEventListener('DOMContentLoaded', boot);
         const cueBtn = el('button', { class: 'dj-btn', type: 'button' }, '↺ 처음');
         const playBtn = el('button', { class: 'dj-btn dj-play', type: 'button' }, '▶ 재생');
         const echoBtn = el('button', { class: 'dj-btn', type: 'button', 'aria-pressed': 'false' }, '〰 에코');
-        cueBtn.addEventListener('click', () => cue(d));
-        playBtn.addEventListener('click', () => (d.playing ? pause(d) : play(d)));
+        cueBtn.addEventListener('click', () => { cue(d); logEv(6, deckIdx(d), 0); });
+        playBtn.addEventListener('click', () => { if (d.playing) { pause(d); logEv(5, deckIdx(d), 0); } else { play(d); logEv(4, deckIdx(d), 0); } });
         echoBtn.addEventListener('click', () => {
           d.echoOn = !d.echoOn;
           d.wet.gain.setTargetAtTime(d.echoOn ? 0.42 : 0, ctx.currentTime, 0.03);
           echoBtn.classList.toggle('on', d.echoOn);
+          logEv(3, deckIdx(d), d.echoOn ? 1 : 0);
           echoBtn.setAttribute('aria-pressed', String(d.echoOn));
         });
         btns.append(cueBtn, playBtn, echoBtn);
@@ -3122,13 +3587,15 @@ document.addEventListener('DOMContentLoaded', boot);
         const volLab = el('label', { class: 'dj-knob' });
         volLab.appendChild(el('span', null, '음악 소리'));
         const vol = el('input', { type: 'range', min: '0', max: '100', value: '80' });
-        vol.addEventListener('input', () => d.vol.gain.setTargetAtTime(Number(vol.value) / 100, ctx.currentTime, 0.02));
+        vol.addEventListener('input', () => { d.volume = Number(vol.value) / 100; d.vol.gain.setTargetAtTime(d.volume, ctx.currentTime, 0.02); logEv(1, deckIdx(d), Number(vol.value)); });
         volLab.appendChild(vol);
         const fLab = el('label', { class: 'dj-knob' });
         fLab.appendChild(el('span', null, '먹먹 필터'));
         const fil = el('input', { type: 'range', min: '0', max: '100', value: '100' });
         fil.addEventListener('input', () => {
           const v = Number(fil.value);
+          d.filterVal = v;
+          logEv(2, deckIdx(d), v);
           d.filter.frequency.setTargetAtTime(180 * Math.pow(20000 / 180, v / 100), ctx.currentTime, 0.02);
         });
         fLab.appendChild(fil);
@@ -3153,6 +3620,7 @@ document.addEventListener('DOMContentLoaded', boot);
         bpmBox.appendChild(el('div', { class: 'dj-mix-label' }, '함께 맞추는 빠르기'));
         const bpmVal = el('div', { class: 'dj-bpm-big tabular' }, `${masterBpm} BPM`);
         const bpmRange = el('input', { type: 'range', min: '70', max: '140', value: String(masterBpm), 'aria-label': '두 덱 공통 빠르기' });
+        bpmLock = (on) => { bpmRange.disabled = on; bpmBtns.querySelectorAll('button').forEach((b) => { b.disabled = on; }); };
         bpmRange.addEventListener('input', () => {
           masterBpm = Number(bpmRange.value);
           bpmVal.textContent = `${masterBpm} BPM`;
@@ -3184,6 +3652,7 @@ document.addEventListener('DOMContentLoaded', boot);
         });
         xRange.addEventListener('input', () => {
           xfade = Number(xRange.value) / 100;
+          logEv(0, -1, Number(xRange.value));
           applyXfade();
           xText.textContent = `A ${Math.round((1 - xfade) * 100)}% · B ${Math.round(xfade * 100)}%`;
         });
@@ -3193,7 +3662,7 @@ document.addEventListener('DOMContentLoaded', boot);
         const vBox = el('div', { class: 'dj-mix-block' });
         vBox.appendChild(el('div', { class: 'dj-mix-label' }, '전체 소리'));
         const vRange = el('input', { type: 'range', min: '0', max: '100', value: '80', 'aria-label': '전체 소리' });
-        vRange.addEventListener('input', () => masterGain.gain.setTargetAtTime(Number(vRange.value) / 100, ctx.currentTime, 0.02));
+        vRange.addEventListener('input', () => { masterGain.gain.setTargetAtTime(Number(vRange.value) / 100, ctx.currentTime, 0.02); logEv(12, -1, Number(vRange.value)); });
         const meter = el('canvas', { class: 'dj-meter', width: '240', height: '34' });
         vBox.append(vRange, meter);
         m.appendChild(vBox);
@@ -3201,21 +3670,23 @@ document.addEventListener('DOMContentLoaded', boot);
         return meter;
       }
 
-      function applyXfade() {
+      function applyXfade(list, value, at) {
         // equal-power crossfade
-        const a = Math.cos(xfade * Math.PI / 2);
-        const b = Math.cos((1 - xfade) * Math.PI / 2);
-        if (decks[0]) decks[0].xf.gain.setTargetAtTime(a, ctx.currentTime, 0.02);
-        if (decks[1]) decks[1].xf.gain.setTargetAtTime(b, ctx.currentTime, 0.02);
+        const ds = list || decks;
+        const x = value === undefined ? xfade : value;
+        const t = at || ctx.currentTime;
+        if (ds[0]) ds[0].xf.gain.setTargetAtTime(Math.cos(x * Math.PI / 2), t, 0.02);
+        if (ds[1]) ds[1].xf.gain.setTargetAtTime(Math.cos((1 - x) * Math.PI / 2), t, 0.02);
       }
+      function deckIdx(d) { return decks.indexOf(d); }
 
       function buildPads(mount) {
         const wrap = el('div', { class: 'dj-pads' });
         PADS.forEach((p) => {
           const b = el('button', { class: 'dj-pad dj-pad-' + p.id, type: 'button' });
           b.append(el('span', { class: 'dj-pad-label' }, p.label), el('span', { class: 'dj-pad-sub' }, `${p.sub} · ${p.key}`));
-          b.addEventListener('pointerdown', (ev) => { ev.preventDefault(); hitPad(p.id); flash(b); });
-          b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); hitPad(p.id); flash(b); } });
+          b.addEventListener('pointerdown', (ev) => { ev.preventDefault(); padHit(p.id); flash(b); });
+          b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); padHit(p.id); flash(b); } });
           wrap.appendChild(b);
           p.node = b;
         });
@@ -3229,21 +3700,25 @@ document.addEventListener('DOMContentLoaded', boot);
 
       function buildRecorder(mount) {
         const box = el('div', { class: 'dj-rec-box' });
-        box.appendChild(el('div', { class: 'dj-mix-label' }, '🎙️ 나의 DJ 공연 녹음 (최대 3분 · 마이크 없이 음악과 효과음만)'));
+        box.appendChild(el('div', { class: 'dj-mix-label' }, '🎙️ 믹스 녹음 → 내 랩 비트 만들기 (최대 3분)'));
+        box.appendChild(el('div', { class: 'dj-note' }, '● 녹음을 누르면 두 덱이 첫 박부터 같이 시작해요. 섞고, 스크래치하고, 효과음을 넣은 뒤 ■를 누르세요.'));
         const row = el('div', { class: 'dj-row' });
         const time = el('span', { class: 'dj-rec-time tabular' }, '00:00');
-        const rec = el('button', { class: 'dj-btn dj-rec-btn', type: 'button' }, '● 녹음 시작');
+        const rec = el('button', { class: 'dj-btn dj-rec-btn', type: 'button' }, '● 믹스 녹음 시작');
         const stop = el('button', { class: 'dj-btn', type: 'button', disabled: 'disabled' }, '■ 녹음 끝');
         const save = el('button', { class: 'dj-btn', type: 'button', disabled: 'disabled' }, '💾 파일 저장');
+        const use = el('button', { class: 'dj-btn dj-use-btn hidden', type: 'button' }, '✅ 이 믹스를 내 랩 비트로 쓰기');
         const player = el('audio', { class: 'dj-player hidden', controls: 'controls' });
-        const ui = { time, rec, stop, save, player };
+        const ui = { time, rec, stop, save, use, player };
         rec.addEventListener('click', () => startRec(ui));
         stop.addEventListener('click', () => stopRec(ui));
         save.addEventListener('click', saveRec);
+        use.addEventListener('click', useMix);
         row.append(time, rec, stop, save);
-        box.append(row, player);
-        box.appendChild(el('div', { class: 'dj-note' }, '녹음은 이 화면에만 남아요. 닫거나 새로고침하기 전에 ‘파일 저장’을 눌러 주세요.'));
+        box.append(row, player, use);
+        box.appendChild(el('div', { class: 'dj-note' }, '녹음은 이 화면에만 남아요. 닫거나 새로고침하기 전에 ‘파일 저장’이나 ‘내 랩 비트로 쓰기’를 눌러 주세요.'));
         mount.appendChild(box);
+        recUi = ui;
       }
 
       function buildLyrics(mount) {
@@ -3295,7 +3770,8 @@ document.addEventListener('DOMContentLoaded', boot);
         audio();
         const overlay = document.getElementById('dj-overlay');
         const body = document.getElementById('dj-body');
-        decks.push(makeDeck('A', state.view === 'studio' ? state.song.beat : 'kpop'));
+        const first = state.view === 'studio' && BEAT_IDS.includes(state.song.beat) ? state.song.beat : 'kpop';
+        decks.push(makeDeck('A', first));
         decks.push(makeDeck('B', 'disco'));
         const main = el('div', { class: 'dj-main' });
         buildDeck(decks[0], main);
@@ -3314,7 +3790,7 @@ document.addEventListener('DOMContentLoaded', boot);
         applyXfade();
         decks.forEach((d) => loadTrack(d, d.trackId));
         document.getElementById('dj-close').addEventListener('click', close);
-        document.getElementById('dj-stop-all').addEventListener('click', () => decks.forEach(pause));
+        document.getElementById('dj-stop-all').addEventListener('click', () => decks.forEach((d) => { if (d.playing) { pause(d); logEv(5, deckIdx(d), 0); } }));
         overlay.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') close(); });
         built = true;
         return meter;
@@ -3336,23 +3812,21 @@ document.addEventListener('DOMContentLoaded', boot);
           const tag = (ev.target && ev.target.tagName) || '';
           if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || ev.repeat) return;
           const pad = PADS.find(p => p.key === ev.key);
-          if (pad) { hitPad(pad.id); flash(pad.node); }
+          if (pad) { padHit(pad.id); flash(pad.node); }
         };
         document.addEventListener('keydown', keyHandler);
         document.getElementById('dj-close').focus();
       }
       function close() {
         decks.forEach((d) => { if (d.scratching) { stopVoice(d); d.scratching = false; } pause(d); });
-        if (recorder && recorder.state !== 'inactive') {
-          if (recTimer) { clearInterval(recTimer); recTimer = null; }
-          recorder.stop();
-        }
+        if (cap && recUi) stopRec(recUi);
+        if (recUi) recUi.save.classList.toggle('hidden', false);
         if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
         if (keyHandler) { document.removeEventListener('keydown', keyHandler); keyHandler = null; }
         document.getElementById('dj-overlay').classList.add('hidden');
         document.body.classList.remove('dj-open');
       }
-      return { open, close };
+      return { open, close, prepare };
     })();
 
     function initDJ() {
