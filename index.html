@@ -334,6 +334,13 @@ main.screen { flex: 1 0 auto; width: 100%; animation: rise 0.25s ease-out; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 footer.foot { text-align: center; font-size: 12.5px; color: var(--ink-3); padding: 14px; border-top: 2px solid var(--line); background: var(--paper-2); }
 body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #22253A; }
+.voice-box { margin-top: 14px; padding: 12px 14px; border: 2.5px dashed var(--line); border-radius: 14px; background: var(--soft-blue); display: flex; flex-direction: column; gap: 8px; }
+.voice-box .btn.on { background: var(--blue); color: #fff; }
+.voice-pick { width: auto; min-width: 180px; max-width: 280px; min-height: 38px; padding: 6px 10px; font-size: 14px; font-weight: 700; }
+.voice-pitch { flex: 0 1 auto; }
+.voice-pitch button { min-height: 36px; padding: 4px 12px; font-size: 13px; flex: 0 0 auto; }
+.stage-voice { min-height: 42px; border-radius: 12px; padding: 6px 10px; font-weight: 700; font-size: 13.5px; background: rgba(255,255,255,0.08); color: #fff; border: 1.5px solid rgba(255,255,255,0.3); max-width: 200px; font-family: inherit; }
+.stage-voice option { color: #111; }
 
 /* ---------------- DJ 부스 ---------------- */
 :root { --ease: cubic-bezier(0.23, 1, 0.32, 1); }
@@ -716,6 +723,19 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
           </div>
         </div>
         <div id="p-beats" class="chips" style="margin-top: 12px;"></div>
+        <div class="voice-box">
+          <div class="row">
+            <button id="p-voice" class="btn sm" type="button" aria-pressed="false">🤖 AI 목소리로 읽어 주기: 꺼짐</button>
+            <select id="p-voice-pick" class="input voice-pick" aria-label="목소리 고르기"></select>
+            <div id="p-pitch" class="pick voice-pitch" aria-label="목소리 높이">
+              <button type="button" data-p="0">낮게</button>
+              <button type="button" data-p="1" class="on">보통</button>
+              <button type="button" data-p="2">높게</button>
+            </div>
+            <button id="p-voice-test" class="btn sm" type="button">🔈 첫 줄 들어보기</button>
+          </div>
+          <div id="p-voice-note" class="hint small">켜 두면 연습할 때 AI 래퍼가 박자에 맞춰 가사를 읽어 줘요. 발표 링크에도 '읽어 주기'가 함께 담겨요. ⭐ 표시가 더 자연스러운 목소리예요.</div>
+        </div>
         <div class="lights">
           <div class="light" id="p-l0">1</div><div class="light" id="p-l1">2</div>
           <div class="light" id="p-l2">3</div><div class="light" id="p-l3">4</div>
@@ -816,7 +836,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    ===================================================================== */
 const APP = {
   name: '우리 반 랩 공작소',
-  version: '1.0',
+  version: '1.1',
   released: '2026.12.20',
   madeBy: '4학년 9반 선생님' // ← 만든이 표시를 바꾸려면 여기를 고치세요.
 };
@@ -1523,6 +1543,7 @@ const Sound = (function () {
     pump();
   }
   function stop(quiet) {
+    if (typeof Voice !== 'undefined') Voice.stop();
     const was = P.on;
     P.on = false;
     clearInterval(P.timer);
@@ -1574,6 +1595,84 @@ const Sound = (function () {
   };
 })();
 
+/* ---------------- 5-B. AI 목소리 (브라우저 내장 음성 합성) ---------------- */
+const Voice = (function () {
+  const ok = typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance === 'function';
+  const PITCH = [0.7, 1.0, 1.35];
+  let voices = [];
+  let chosen = '';
+  const listeners = [];
+  try { chosen = localStorage.getItem('rap-gongjakso:voice') || ''; } catch (_) { /* 저장 못 해도 괜찮아요 */ }
+  function score(v) {
+    const n = v.name || '';
+    let s = 0;
+    if (/natural|neural|online|premium|enhanced/i.test(n)) s += 4;
+    if (/google/i.test(n)) s += 3;
+    if (/sunhi|injoon|hyunsu|jimin|seoyeon|yuna|sora|minsu|heami|유나|선희|인준/i.test(n)) s += 2;
+    if (v.localService) s += 1;
+    return s;
+  }
+  function load() {
+    if (!ok) return [];
+    voices = window.speechSynthesis.getVoices().filter((v) => /^ko/i.test(v.lang || '')).sort((a, b) => score(b) - score(a));
+    return voices;
+  }
+  if (ok) {
+    load();
+    const onChange = () => { load(); listeners.forEach((f) => f()); };
+    if (window.speechSynthesis.addEventListener) window.speechSynthesis.addEventListener('voiceschanged', onChange);
+    else window.speechSynthesis.onvoiceschanged = onChange;
+  }
+  function current() { return voices.find((v) => v.name === chosen) || voices[0] || null; }
+  function label(v) {
+    const n = (v.name || '').replace(/^Microsoft\s+/i, '').replace(/\s*-\s*Korean.*$/i, '').replace(/\(Korea\)|Korean|\(.*?\)/gi, '').trim();
+    return `${n || '한국어'}${score(v) >= 4 ? ' ⭐' : ''}`;
+  }
+  function speak(text, opt) {
+    const t = String(text || '').trim();
+    if (!ok || !t) return;
+    const o = opt || {};
+    const synth = window.speechSynthesis;
+    if (o.interrupt !== false) synth.cancel();
+    const u = new SpeechSynthesisUtterance(t);
+    const v = current();
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'ko-KR';
+    u.rate = clamp(o.rate || 1, 0.5, 2);
+    u.pitch = clamp(o.pitch === undefined ? 1 : o.pitch, 0, 2);
+    u.volume = 1;
+    synth.speak(u);
+  }
+  function warm() {
+    if (!ok) return;
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    u.lang = 'ko-KR';
+    window.speechSynthesis.speak(u);
+  }
+  function stop() { if (ok) window.speechSynthesis.cancel(); }
+  function fill(sel) {
+    while (sel.firstChild) sel.removeChild(sel.firstChild);
+    if (!ok) { sel.appendChild(new Option('이 브라우저는 읽어 주기를 지원하지 않아요', '')); sel.disabled = true; return; }
+    if (!voices.length) { sel.appendChild(new Option('기기 기본 목소리', '')); return; }
+    sel.disabled = false;
+    const cur = current();
+    voices.forEach((v) => {
+      const op = new Option(label(v), v.name);
+      if (cur && v.name === cur.name) op.selected = true;
+      sel.appendChild(op);
+    });
+  }
+  function choose(name) {
+    chosen = name || '';
+    try { localStorage.setItem('rap-gongjakso:voice', chosen); } catch (_) { /* 괜찮아요 */ }
+    listeners.forEach((f) => f());
+  }
+  function rateFor(bpm, speed) { return clamp(1.05 * (bpm * (speed || 1)) / 90, 0.85, 1.7); }
+  function hasKorean() { return voices.length > 0; }
+  return { ok, PITCH, speak, warm, stop, fill, choose, rateFor, hasKorean, onChange: (f) => listeners.push(f) };
+})();
+const COUNT_WORDS = ['하나', '둘', '셋', '넷'];
+
 
 /* ---------------- 6. 상태 & 자료 검사 ---------------- */
 function blankBars(n) { return Array.from({ length: n || 4 }, () => ['', '', '', '']); }
@@ -1581,7 +1680,7 @@ const state = {
   view: 'home',
   cls: null,
   me: { num: 0, nick: '' },
-  song: { title: '', beat: 'oldschool', hex: DEFAULT_HEX, speed: 1, bars: blankBars(4) },
+  song: { title: '', beat: 'oldschool', hex: DEFAULT_HEX, speed: 1, bars: blankBars(4), voice: false, pitch: 1 },
   ui: { step: 0, target: [0, 0], previewing: false, practicing: false, loop: true, ideaTopic: '급식', ideaIdx: 0 },
   helper: { topic: '급식', scheme: 'AABB', undo: null },
   teacher: { days: 3, numOnly: false, link: '', list: [] }
@@ -1627,7 +1726,9 @@ function readSong(raw, needExp) {
     nick: numOnly ? '' : cleanTrim(raw.m, LIMITS.nickLen),
     numOnly,
     title: cleanTrim(raw.t, LIMITS.titleLen) || '제목 없는 랩',
-    beat, hex, speed: roundSpeed(sp), bars, exp
+    beat, hex, speed: roundSpeed(sp), bars, exp,
+    voice: raw.a === 1,
+    pitch: [0, 1, 2].includes(raw.vp) ? raw.vp : 1
   };
 }
 function songPayload() {
@@ -1643,6 +1744,8 @@ function songPayload() {
     x: state.song.beat === 'custom' ? state.song.hex : undefined,
     p: state.song.speed,
     l: state.song.bars.map((r) => r.map((w) => clean(w, LIMITS.wordLen))),
+    a: state.song.voice ? 1 : 0,
+    vp: state.song.pitch,
     e: Math.floor((c ? c.exp : Date.now() + LIMITS.maxDays * 864e5) / 1000)
   };
 }
@@ -1843,7 +1946,7 @@ function loadDraft() {
     const d = JSON.parse(raw);
     const test = readSong({ b: d.beat, x: d.hex, n: 1, l: d.bars, p: d.speed, t: d.title }, false);
     if (!test) return false;
-    state.song = { title: d.title || '', beat: test.beat, hex: isHex16(d.hex) ? d.hex : DEFAULT_HEX, speed: test.speed, bars: test.bars };
+    state.song = { title: d.title || '', beat: test.beat, hex: isHex16(d.hex) ? d.hex : DEFAULT_HEX, speed: test.speed, bars: test.bars, voice: !!d.voice, pitch: [0, 1, 2].includes(d.pitch) ? d.pitch : 1 };
     return true;
   } catch (_) { return false; }
 }
@@ -1900,7 +2003,7 @@ function setStep(i) {
     $(`s-step-${k}`).classList.toggle('on', k === i);
     $(`s-pane-${k}`).classList.toggle('hidden', k !== i);
   });
-  if (i === 1) renderPractice();
+  if (i === 1) { renderPractice(); paintVoice(); }
   if (i === 2) renderSubmit();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -2105,7 +2208,9 @@ function renderBars() {
     wrap.appendChild(h('div', { cls: 'bar' },
       h('div', { cls: 'bar-top' },
         h('div', { cls: 'bar-no' }, h('span', { text: `${bi + 1}줄` }), h('span', { data: { badge: String(bi) } })),
-        h('button', { cls: 'mini', type: 'button', title: '이 줄만 도우미가 다시 만들어요', text: '🎲 이 줄 다시', on: { click: () => rerollLine(bi) } })),
+        h('div', { cls: 'row', style: 'gap:6px' },
+          h('button', { cls: 'mini', type: 'button', title: 'AI 목소리로 이 줄 듣기', text: '🔈 듣기', on: { click: () => sayLine(state.song.bars[bi], state.song.pitch) } }),
+          h('button', { cls: 'mini', type: 'button', title: '이 줄만 도우미가 다시 만들어요', text: '🎲 이 줄 다시', on: { click: () => rerollLine(bi) } }))),
       slots));
   });
   paintBadges();
@@ -2236,11 +2341,12 @@ function togglePractice() {
   stopSound();
   state.ui.practicing = true;
   paintPractice(true, 1, -1, -1);
+  if (state.song.voice) Voice.warm();
   Sound.play({
     beat: state.song.beat, hex: state.song.hex, speed: state.song.speed, bars: state.song.bars.length,
     loop: state.ui.loop, countIn: true,
-    onCount: (n) => { if (n > 0) paintPractice(true, n, -1, -1); },
-    onBeat: (bar, beat) => paintPractice(true, 0, bar, beat),
+    onCount: (n) => { if (n > 0) { paintPractice(true, n, -1, -1); if (state.song.voice) sayCount(n, state.song.pitch); } },
+    onBeat: (bar, beat) => { paintPractice(true, 0, bar, beat); if (state.song.voice) sayWord(state.song.bars[bar] && state.song.bars[bar][beat], state.song.beat, state.song.speed, state.song.pitch); },
     onEnd: resetPlayUI
   });
 }
@@ -2250,7 +2356,8 @@ function currentSong() {
     className: c ? c.className : '', num: state.me.num, nick: state.me.nick, numOnly: false,
     title: cleanTrim(state.song.title, LIMITS.titleLen) || '제목 없는 랩',
     beat: state.song.beat, hex: state.song.beat === 'custom' ? state.song.hex : null,
-    speed: state.song.speed, bars: state.song.bars.map((r) => r.slice())
+    speed: state.song.speed, bars: state.song.bars.map((r) => r.slice()),
+    voice: state.song.voice, pitch: state.song.pitch
   };
 }
 
@@ -2262,7 +2369,8 @@ function renderSubmit() {
   tags.append(
     h('span', { cls: 'tag', text: nameTag({ className: c ? c.className : '', num: state.me.num, nick: state.me.nick, numOnly: c && c.numOnly }) }),
     h('span', { cls: 'tag teal', text: beatLabel(state.song.beat, state.song.speed) }),
-    h('span', { cls: 'tag pink', text: `${state.song.bars.length}줄` }));
+    h('span', { cls: 'tag pink', text: `${state.song.bars.length}줄` }),
+    state.song.voice ? h('span', { cls: 'tag blue', text: '🤖 AI 목소리로 발표' }) : null);
   $('u-title').textContent = cleanTrim(state.song.title, LIMITS.titleLen) || '제목 없는 랩';
   const ok = hasLyrics();
   $('u-empty').classList.toggle('hidden', ok);
@@ -2278,7 +2386,8 @@ function songFile(song) {
   return {
     app: 'rap-gongjakso', v: 1, savedAt: new Date().toISOString(),
     c: song.className, n: song.num, m: song.numOnly ? '' : song.nick, o: song.numOnly ? 1 : 0,
-    t: song.title, b: song.beat, x: song.hex || undefined, p: song.speed, l: song.bars
+    t: song.title, b: song.beat, x: song.hex || undefined, p: song.speed, l: song.bars,
+    a: song.voice ? 1 : 0, vp: song.pitch === undefined ? 1 : song.pitch
   };
 }
 function saveSongFile(song) {
@@ -2326,6 +2435,49 @@ function initSteps() {
   });
 }
 
+
+/* ---------------- 10-B. AI 목소리로 읽어 주기 ---------------- */
+function sayWord(word, beatId, speed, pitch) {
+  const w = String(word || '').trim();
+  if (!w) return;
+  const b = BEATS[beatId] || BEATS.oldschool;
+  Voice.speak(w, { rate: Voice.rateFor(b.bpm, speed), pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
+}
+function sayCount(n, pitch) {
+  if (n >= 1 && n <= 4) Voice.speak(COUNT_WORDS[n - 1], { rate: 1.3, pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
+}
+function sayLine(row, pitch) {
+  const text = (row || []).map((w) => w.trim()).filter(Boolean).join(', ');
+  if (!text) { toast('이 줄에 아직 가사가 없어요.'); return; }
+  if (!Voice.ok) { toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.'); return; }
+  Voice.speak(text, { rate: 1.05, pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
+}
+function paintVoice() {
+  const on = state.song.voice;
+  const btn = $('p-voice');
+  btn.textContent = on ? '🤖 AI 목소리로 읽어 주기: 켜짐' : '🤖 AI 목소리로 읽어 주기: 꺼짐';
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', String(on));
+  $('p-pitch').querySelectorAll('button').forEach((b) => b.classList.toggle('on', Number(b.dataset.p) === state.song.pitch));
+  Voice.fill($('p-voice-pick'));
+  const note = $('p-voice-note');
+  if (!Voice.ok) note.textContent = '이 브라우저는 읽어 주기를 지원하지 않아요. 크롬·엣지·사파리 최신 버전에서 써 주세요.';
+  else if (!Voice.hasKorean()) note.textContent = '이 기기에서 한국어 목소리를 찾는 중이에요. 소리가 이상하면 엣지나 크롬으로 열어 보세요.';
+  else note.textContent = "켜 두면 연습할 때 AI 래퍼가 박자에 맞춰 가사를 읽어 줘요. 발표 링크에도 '읽어 주기'가 함께 담겨요. ⭐ 표시가 더 자연스러운 목소리예요.";
+}
+function initVoice() {
+  $('p-voice').addEventListener('click', () => {
+    state.song.voice = !state.song.voice;
+    if (state.song.voice) { Voice.warm(); toast('AI 래퍼가 대신 읽어 줄게요! 같이 따라 해도 좋아요.'); } else Voice.stop();
+    paintVoice();
+    saveDraft();
+  });
+  setupPick('p-pitch', (b) => { state.song.pitch = Number(b.dataset.p); saveDraft(); sayLine(['안녕', '나는', 'AI', '래퍼야'], state.song.pitch); });
+  $('p-voice-pick').addEventListener('change', () => { Voice.choose($('p-voice-pick').value); sayLine(['안녕', '나는', 'AI', '래퍼야'], state.song.pitch); });
+  $('p-voice-test').addEventListener('click', () => sayLine(state.song.bars.find((r) => r.some((w) => w.trim())), state.song.pitch));
+  Voice.onChange(() => { if (state.view === 'studio') paintVoice(); });
+}
+
 /* ---------------- 11. 발표 무대 ---------------- */
 function mountStage(mount, opt) {
   Sound.stop(true);
@@ -2340,6 +2492,7 @@ function mountStage(mount, opt) {
   let count = 0;
   let bar = 0;
   let beat = -1;
+  let voiceOn = !!song.voice;
 
   const root = h('div', { cls: 'stage' });
   mount.appendChild(root);
@@ -2356,7 +2509,11 @@ function mountStage(mount, opt) {
   const hideBtn = h('button', { cls: 'sbtn', type: 'button', text: '🙈 가사 가리기' });
   const saveBtn = h('button', { cls: 'sbtn', type: 'button', text: '💾 발표 파일 저장' });
   const fsBtn = h('button', { cls: 'sbtn', type: 'button', text: '⛶ 전체 화면' });
-  const tools = h('div', { cls: 'row' }, spDown, spVal, spUp, hideBtn, opt.practice ? null : saveBtn, fsBtn);
+  const voiceBtn = h('button', { cls: 'sbtn', type: 'button' });
+  const voiceSel = h('select', { cls: 'stage-voice', 'aria-label': '목소리 고르기' });
+  Voice.fill(voiceSel);
+  voiceSel.addEventListener('change', () => Voice.choose(voiceSel.value));
+  const tools = h('div', { cls: 'row' }, spDown, spVal, spUp, voiceBtn, voiceSel, hideBtn, opt.practice ? null : saveBtn, fsBtn);
   if (opt.overlay) tools.appendChild(h('button', { cls: 'sbtn on', type: 'button', text: '✕ 닫기', on: { click: () => opt.onClose && opt.onClose() } }));
   root.appendChild(h('div', { cls: 'stage-top' }, h('div', null, tags, title), tools));
 
@@ -2378,6 +2535,9 @@ function mountStage(mount, opt) {
   function paint() {
     empty(tags).append(h('span', { cls: 'stag', text: nameTag(song) }), h('span', { cls: 'stag', text: beatLabel(song.beat, speed) }));
     title.textContent = song.title;
+    voiceBtn.textContent = voiceOn ? '🤖 AI 목소리 켜짐' : '🤖 AI 목소리 꺼짐';
+    voiceBtn.classList.toggle('on', voiceOn);
+    voiceSel.classList.toggle('hidden', !voiceOn);
     spVal.textContent = `${speed.toFixed(2)}x`;
     spDown.disabled = speed <= LIMITS.minSpeed + 0.001;
     spUp.disabled = speed >= LIMITS.maxSpeed - 0.001;
@@ -2408,11 +2568,12 @@ function mountStage(mount, opt) {
   function start() {
     if (playing) { stopPlay(); return; }
     playing = true; count = 1; bar = 0; beat = -1;
+    if (voiceOn) Voice.warm();
     paint();
     Sound.play({
       beat: song.beat, hex: song.hex, speed, bars: song.bars.length, loop, countIn: true,
-      onCount: (n) => { if (n > 0) { count = n; paint(); } },
-      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); },
+      onCount: (n) => { if (n > 0) { count = n; paint(); if (voiceOn) sayCount(n, song.pitch); } },
+      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); if (voiceOn) sayWord(song.bars[b2] && song.bars[b2][bt], song.beat, speed, song.pitch); },
       onEnd: () => { playing = false; count = 0; beat = -1; bar = 0; paint(); }
     });
   }
@@ -2421,10 +2582,19 @@ function mountStage(mount, opt) {
     idx = clamp(idx + d, 0, list.length - 1);
     song = list[idx];
     speed = song.speed;
+    voiceOn = !!song.voice;
     paint();
   }
   function setSpeed(v) { speed = v === null ? song.speed : roundSpeed(v); Sound.setSpeed(speed); paint(); }
   playBtn.addEventListener('click', start);
+  voiceBtn.addEventListener('click', () => {
+    voiceOn = !voiceOn;
+    if (voiceOn) { Voice.warm(); if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.'); }
+    else Voice.stop();
+    paint();
+  });
+  const refillVoice = () => Voice.fill(voiceSel);
+  Voice.onChange(refillVoice);
   loopBtn.addEventListener('click', () => {
     loop = !loop;
     loopBtn.classList.toggle('on', loop);
@@ -2474,6 +2644,7 @@ function boot() {
   initBars();
   initHelper();
   initSteps();
+  initVoice();
   initDJ();
   window.addEventListener('hashchange', route);
   route();
