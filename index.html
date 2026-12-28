@@ -859,7 +859,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    ===================================================================== */
 const APP = {
   name: '우리 반 랩 공작소',
-  version: '1.5',
+  version: '1.6',
   released: '2026.12.20',
   madeBy: '4학년 9반 선생님' // ← 만든이 표시를 바꾸려면 여기를 고치세요.
 };
@@ -1700,8 +1700,8 @@ const Voice = (function () {
   function score(v) {
     const n = v.name || '';
     let s = 0;
-    if (/natural|neural|online|premium|enhanced/i.test(n)) s += 4;
-    if (/google/i.test(n)) s += 3;
+    if (/google/i.test(n)) s += 6;
+    if (/natural|neural|online|premium|enhanced/i.test(n)) s += 2;
     if (/sunhi|injoon|hyunsu|jimin|seoyeon|yuna|sora|minsu|heami|유나|선희|인준/i.test(n)) s += 2;
     if (v.localService) s += 1;
     return s;
@@ -1720,7 +1720,7 @@ const Voice = (function () {
   function current() { return voices.find((v) => v.name === chosen) || voices[0] || null; }
   function label(v) {
     const n = (v.name || '').replace(/^Microsoft\s+/i, '').replace(/\s*-\s*Korean.*$/i, '').replace(/\(Korea\)|Korean|\(.*?\)/gi, '').trim();
-    return `${n || '한국어'}${score(v) >= 4 ? ' ⭐' : ''}`;
+    return `${n || '한국어'}${/google/i.test(v.name || '') ? ' ⭐ 추천' : ''}`;
   }
   function speak(text, opt) {
     const t = String(text || '').trim();
@@ -1806,7 +1806,8 @@ const Voice = (function () {
   }
   function lead() { return clamp(stats.lag, 0, 0.8); }
   function hasKorean() { return voices.length > 0; }
-  return { ok, PITCH, speak, speakLine, lead, warm, stop, fill, choose, rateFor, hasKorean, onChange: (f) => listeners.push(f) };
+  function hasGoogle() { return voices.some((v) => /google/i.test(v.name || '')); }
+  return { ok, PITCH, speak, speakLine, lead, warm, stop, fill, choose, rateFor, hasKorean, hasGoogle, onChange: (f) => listeners.push(f) };
 })();
 const COUNT_WORDS = ['하나', '둘', '셋', '넷'];
 
@@ -2733,7 +2734,7 @@ function sayCount(n, pitch) {
 function sayLine(row, pitch) {
   const text = (row || []).map((w) => w.trim()).filter(Boolean).join(', ');
   if (!text) { toast('이 줄에 아직 가사가 없어요.'); return; }
-  if (!Voice.ok) { toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.'); return; }
+  if (!Voice.ok) { toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬으로 열어 주세요.'); return; }
   Voice.speak(text, { rate: 1.05, pitch: Voice.PITCH[pitch === undefined ? 1 : pitch] });
 }
 function paintVoice() {
@@ -2747,7 +2748,8 @@ function paintVoice() {
   const note = $('p-voice-note');
   if (!Voice.ok) note.textContent = '이 브라우저는 읽어 주기를 지원하지 않아요. 크롬·엣지·사파리 최신 버전에서 써 주세요.';
   else if (!Voice.hasKorean()) note.textContent = '이 기기에서 한국어 목소리를 찾는 중이에요. 소리가 이상하면 엣지나 크롬으로 열어 보세요.';
-  else note.textContent = "켜 두면 연습할 때 AI 래퍼가 박자에 맞춰 가사를 읽어 줘요. 발표 링크에도 '읽어 주기'가 함께 담겨요. ⭐ 표시가 더 자연스러운 목소리예요.";
+  else if (!Voice.hasGoogle()) note.textContent = '💡 AI 래퍼 목소리는 크롬에서 가장 자연스러워요. 이 브라우저에서는 어색하게 들릴 수 있어요. 크롬으로 열어 보세요.';
+  else note.textContent = "켜 두면 연습할 때 AI 래퍼가 박자에 맞춰 가사를 읽어 줘요. 발표 링크에도 '읽어 주기'가 함께 담겨요. ⭐ 추천 목소리가 가장 자연스러워요.";
 }
 function initVoice() {
   $('p-voice').addEventListener('click', () => {
@@ -2994,7 +2996,8 @@ function mountStage(mount, opt) {
   voiceBtn.addEventListener('click', () => {
     voiceOn = !voiceOn;
     if (voiceOn) {
-      if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.');
+      if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬으로 열어 주세요.');
+      else if (!Voice.hasGoogle()) toast('AI 목소리는 크롬에서 가장 자연스러워요.');
       if (playing) rapper.begin(song.bars, curBpm, song.pitch, loop); else Voice.warm();
     } else rapper.end();
     paint();
