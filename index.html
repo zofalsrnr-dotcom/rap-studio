@@ -859,7 +859,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    ===================================================================== */
 const APP = {
   name: '우리 반 랩 공작소',
-  version: '1.4',
+  version: '1.5',
   released: '2026.12.20',
   madeBy: '4학년 9반 선생님' // ← 만든이 표시를 바꾸려면 여기를 고치세요.
 };
@@ -1762,10 +1762,79 @@ const Voice = (function () {
     listeners.forEach((f) => f());
   }
   function rateFor(bpm, speed) { return clamp(1.05 * (bpm * (speed || 1)) / 90, 0.85, 1.7); }
+
+  /* --- 한 줄(마디)을 통째로 읽기: 마디 길이에 맞게 빠르기를 정하고, 늦게 시작하는 만큼 미리 출발 --- */
+  const stats = { lag: 0.35, sps: 5.5, n: 0 };
+  function syllables(text) {
+    let n = 0;
+    for (const ch of text) {
+      if (/[\uAC00-\uD7A3]/.test(ch)) n += 1;
+      else if (/[A-Za-z]/.test(ch)) n += 0.4;
+      else if (/[0-9]/.test(ch)) n += 1;
+    }
+    return Math.max(1, n);
+  }
+  function speakLine(text, barSec, pitch) {
+    const t = String(text || '').trim();
+    if (!ok || !t) return;
+    const synth = window.speechSynthesis;
+    const syl = syllables(t);
+    const rate = clamp(syl / (Math.max(0.6, barSec * 0.82 - 0.08) * stats.sps), 0.75, 2);
+    const u = new SpeechSynthesisUtterance(t);
+    const v = current();
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'ko-KR';
+    u.rate = rate;
+    u.pitch = clamp(pitch === undefined ? 1 : pitch, 0, 2);
+    const asked = performance.now();
+    let began = 0;
+    u.onstart = () => {
+      began = performance.now();
+      const lag = (began - asked) / 1000;
+      if (lag >= 0 && lag < 1.5) stats.lag = stats.lag * 0.6 + lag * 0.4;
+    };
+    u.onend = () => {
+      if (!began) return;
+      const spoken = (performance.now() - began) / 1000;
+      if (spoken > 0.25) {
+        const sps = syl / (spoken * rate);
+        if (sps > 2.5 && sps < 12) stats.sps = stats.sps * 0.6 + sps * 0.4;
+      }
+    };
+    // 앞 줄을 끊지 않고 이어서 말하기 (끊으면 라임 칸인 마지막 단어가 잘려요)
+    synth.resume();
+    synth.speak(u);
+  }
+  function lead() { return clamp(stats.lag, 0, 0.8); }
   function hasKorean() { return voices.length > 0; }
-  return { ok, PITCH, speak, warm, stop, fill, choose, rateFor, hasKorean, onChange: (f) => listeners.push(f) };
+  return { ok, PITCH, speak, speakLine, lead, warm, stop, fill, choose, rateFor, hasKorean, onChange: (f) => listeners.push(f) };
 })();
 const COUNT_WORDS = ['하나', '둘', '셋', '넷'];
+
+/* AI 래퍼: 박자 신호를 받아 다음 줄을 마디 첫 박에 맞춰 읽기 */
+function makeRapper() {
+  let timers = [];
+  let cfg = null;
+  const clear = () => { timers.forEach(clearTimeout); timers = []; };
+  function lineText(i) { return (cfg.bars[i] || []).map((w) => String(w || '').trim()).filter(Boolean).join(' '); }
+  function queue(i, msUntilDownbeat) {
+    if (i < 0 || !cfg) return;
+    const text = lineText(i);
+    if (!text) return;
+    const barSec = 240 / cfg.bpm;
+    const wait = Math.max(0, msUntilDownbeat - Voice.lead() * 1000);
+    timers.push(setTimeout(() => { if (cfg) Voice.speakLine(text, barSec, Voice.PITCH[cfg.pitch]); }, wait));
+  }
+  return {
+    begin(bars, bpm, pitch, loop) { clear(); cfg = { bars, bpm, pitch: pitch === undefined ? 1 : pitch, loop }; Voice.warm(); },
+    count(n) { if (cfg && n === 4) queue(0, 60000 / cfg.bpm); },
+    beat(bar, beat) {
+      if (!cfg || beat !== 3) return;
+      const next = bar + 1 < cfg.bars.length ? bar + 1 : (cfg.loop ? 0 : -1);
+      queue(next, 60000 / cfg.bpm);
+    },
+    end() { clear(); cfg = null; Voice.stop(); }
+  };
+}
 
 
 /* ---------------- 6. 상태 & 자료 검사 ---------------- */
@@ -2179,7 +2248,7 @@ function resetPlayUI() {
   if ($('s-preview')) $('s-preview').textContent = '▶ 비트 들어보기';
   paintPractice(false, 0, -1, -1);
 }
-function stopSound() { Sound.stop(true); resetPlayUI(); }
+function stopSound() { Sound.stop(true); if (typeof practiceRapper !== 'undefined') practiceRapper.end(); resetPlayUI(); }
 
 function setStep(i) {
   if (typeof Rap !== 'undefined' && Rap.rec && Rap.rec.state === 'recording') stopRap();
@@ -2531,6 +2600,7 @@ function paintPractice(playing, count, bar, beat) {
     Array.from(row.querySelectorAll('.pw')).forEach((w, i) => w.classList.toggle('hit', now && i === beat));
   });
 }
+const practiceRapper = makeRapper();
 function togglePractice() {
   if (state.ui.practicing) { stopSound(); return; }
   runPractice(state.ui.loop, resetPlayUI);
@@ -2539,14 +2609,14 @@ function runPractice(loop, onEnd) {
   stopSound();
   state.ui.practicing = true;
   paintPractice(true, 1, -1, -1);
-  if (state.song.voice) Voice.warm();
   const bpm = backingBpm(state.song.beat, state.song.speed);
+  if (state.song.voice) practiceRapper.begin(state.song.bars, bpm, state.song.pitch, loop);
   Sound.play(Object.assign(studioBacking(), {
     speed: state.song.speed, bars: state.song.bars.length,
     loop, countIn: true,
-    onCount: (n) => { if (n > 0) { paintPractice(true, n, -1, -1); if (state.song.voice) sayCount(n, state.song.pitch); } },
-    onBeat: (bar, beat) => { paintPractice(true, 0, bar, beat); if (state.song.voice) sayWord(state.song.bars[bar] && state.song.bars[bar][beat], bpm, state.song.pitch); },
-    onEnd
+    onCount: (n) => { if (n > 0) { paintPractice(true, n, -1, -1); if (state.song.voice) practiceRapper.count(n); } },
+    onBeat: (bar, beat) => { paintPractice(true, 0, bar, beat); if (state.song.voice) practiceRapper.beat(bar, beat); },
+    onEnd: () => { practiceRapper.end(); if (onEnd) onEnd(); }
   }));
 }
 function currentSong() {
@@ -2682,7 +2752,10 @@ function paintVoice() {
 function initVoice() {
   $('p-voice').addEventListener('click', () => {
     state.song.voice = !state.song.voice;
-    if (state.song.voice) { Voice.warm(); toast('AI 래퍼가 대신 읽어 줄게요! 같이 따라 해도 좋아요.'); } else Voice.stop();
+    if (state.song.voice) {
+      toast('AI 래퍼가 대신 읽어 줄게요! 같이 따라 해도 좋아요.');
+      if (state.ui.practicing) practiceRapper.begin(state.song.bars, backingBpm(state.song.beat, state.song.speed), state.song.pitch, state.ui.loop); else Voice.warm();
+    } else practiceRapper.end();
     paintVoice();
     saveDraft();
   });
@@ -2806,6 +2879,8 @@ function mountStage(mount, opt) {
   let bar = 0;
   let beat = -1;
   let voiceOn = !!song.voice;
+  const rapper = makeRapper();
+  let curBpm = 90;
 
   const root = h('div', { cls: 'stage' });
   mount.appendChild(root);
@@ -2877,11 +2952,10 @@ function mountStage(mount, opt) {
         h('button', { cls: 'sbtn', type: 'button', text: '다음 발표 ▶', disabled: idx === list.length - 1 ? true : null, on: { click: () => move(1) } }));
     }
   }
-  function stopPlay() { Sound.stop(true); playing = false; count = 0; beat = -1; bar = 0; paint(); }
+  function stopPlay() { Sound.stop(true); rapper.end(); playing = false; count = 0; beat = -1; bar = 0; paint(); }
   async function start() {
     if (playing) { stopPlay(); return; }
     playing = true; count = 1; bar = 0; beat = -1;
-    if (voiceOn) Voice.warm();
     paint();
     const isMix = song.beat === 'mix' && (song.mixBuffer || song.dj);
     const base = song.beat === 'mix' ? (song.fallback && BEATS[song.fallback] ? song.fallback : 'oldschool') : song.beat;
@@ -2897,12 +2971,14 @@ function mountStage(mount, opt) {
       }
       ext = song._player;
     }
+    curBpm = bpm;
+    if (voiceOn) rapper.begin(song.bars, bpm, song.pitch, loop);
     Sound.play({
       beat: isMix ? 'mix' : base, hex: song.hex, buffer: isMix ? song.mixBuffer || null : null, ext, bpm: song.mixBpm,
       speed, bars: song.bars.length, loop, countIn: true,
-      onCount: (n) => { if (n > 0) { count = n; paint(); if (voiceOn) sayCount(n, song.pitch); } },
-      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); if (voiceOn) sayWord(song.bars[b2] && song.bars[b2][bt], bpm, song.pitch); },
-      onEnd: () => { playing = false; count = 0; beat = -1; bar = 0; paint(); }
+      onCount: (n) => { if (n > 0) { count = n; paint(); if (voiceOn) rapper.count(n); } },
+      onBeat: (b2, bt) => { count = 0; bar = b2; beat = bt; paint(); if (voiceOn) rapper.beat(b2, bt); },
+      onEnd: () => { rapper.end(); playing = false; count = 0; beat = -1; bar = 0; paint(); }
     });
   }
   function move(d) {
@@ -2917,8 +2993,10 @@ function mountStage(mount, opt) {
   playBtn.addEventListener('click', start);
   voiceBtn.addEventListener('click', () => {
     voiceOn = !voiceOn;
-    if (voiceOn) { Voice.warm(); if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.'); }
-    else Voice.stop();
+    if (voiceOn) {
+      if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬이나 엣지를 써 주세요.');
+      if (playing) rapper.begin(song.bars, curBpm, song.pitch, loop); else Voice.warm();
+    } else rapper.end();
     paint();
   });
   const refillVoice = () => Voice.fill(voiceSel);
