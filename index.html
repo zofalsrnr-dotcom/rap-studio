@@ -480,6 +480,7 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
       <div class="home-actions">
         <button id="home-teacher" class="btn yellow lg" type="button">🧑‍🏫 선생님 메뉴</button>
         <button id="home-dj" class="btn dark lg" type="button">🎧 DJ 부스</button>
+        <button id="home-test" class="btn blue lg hidden" type="button">🧪 바로 테스트하기</button>
       </div>
       <p class="note-strip">학생은 선생님이 나눠 준 <b>우리 반 링크</b>나 <b>QR코드</b>로 들어와요.</p>
     </div>
@@ -575,9 +576,19 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
       <div id="t-pl-wrap" class="hidden" style="margin-top: 14px;">
         <div class="row between">
           <b id="t-pl-count"></b>
-          <button id="t-pl-go" class="btn pink" type="button">🎤 발표 무대 시작</button>
+          <div class="row">
+            <button id="t-lyrics-dl" class="btn sm" type="button">📄 가사 모아 내려받기</button>
+            <button id="t-pl-go" class="btn pink" type="button">🎤 발표 무대 시작</button>
+          </div>
         </div>
         <div id="t-pl" class="playlist"></div>
+        <div id="t-vdrop" class="drop" tabindex="0" role="button" aria-label="목소리 파일 고르기" style="margin-top: 14px; padding: 18px 16px; background: var(--soft-blue);">
+          <b>🎙️ 목소리 파일 넣기 (선택)</b>
+          <div class="hint small">AI 목소리 서비스로 만든 소리 파일을 학생마다 하나씩 끌어다 놓으세요. 파일 이름에 번호를 넣어 주세요 (예: <b>3번.mp3</b>). 앱이 줄 사이 쉼을 찾아 줄별로 나누고, 무대에서 마디 첫 박에 맞춰 틀어 줘요.</div>
+          <input id="t-vfile" class="hidden" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm" multiple>
+        </div>
+        <div id="t-vmsg" class="hint small" style="margin-top: 8px;"></div>
+      </div>
       </div>
     </section>
   </div>
@@ -678,7 +689,7 @@ body.dark footer.foot { background: #0A0B16; color: #6E7390; border-top-color: #
         <div>
           <div class="box">
             <div class="box-title"><h2>✍️ 가사판</h2><span id="s-barcount" class="tag pink num"></span></div>
-            <div class="helper">
+            <div id="s-helper" class="helper">
               <h3>🤖 가사 도우미</h3>
               <div class="hint small">주제와 넣고 싶은 단어를 고르면 라임 맞춘 가사 초안을 만들어 줘요. 그다음엔 꼭 내 말로 고쳐 보세요!</div>
               <div class="hrow"><span class="hl">주제</span><div id="h-topics" class="chips"></div></div>
@@ -859,9 +870,12 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    ===================================================================== */
 const APP = {
   name: '우리 반 랩 공작소',
-  version: '1.6',
+  version: '1.7',
   released: '2026.12.20',
-  madeBy: '4학년 9반 선생님' // ← 만든이 표시를 바꾸려면 여기를 고치세요.
+  madeBy: '4학년 9반 선생님', // ← 만든이 표시를 바꾸려면 여기를 고치세요.
+  helper: false, // 가사 자동 채우기(가사 도우미) — 선생님 테스트용 파일에서만 켜져요
+  testMode: false
+
 };
 const LIMITS = { minBars: 4, maxBars: 8, minSpeed: 0.8, maxSpeed: 1.2, speedStep: 0.05, maxDays: 7, wordLen: 20, titleLen: 30, nickLen: 12, classLen: 24 };
 
@@ -1815,18 +1829,44 @@ const COUNT_WORDS = ['하나', '둘', '셋', '넷'];
 function makeRapper() {
   let timers = [];
   let cfg = null;
-  const clear = () => { timers.forEach(clearTimeout); timers = []; };
+  let srcs = [];
+  const clear = () => {
+    timers.forEach(clearTimeout); timers = [];
+    srcs.forEach((x) => { try { x.stop(); } catch (_) { /* 이미 멈춤 */ } }); srcs = [];
+  };
   function lineText(i) { return (cfg.bars[i] || []).map((w) => String(w || '').trim()).filter(Boolean).join(' '); }
   function queue(i, msUntilDownbeat) {
     if (i < 0 || !cfg) return;
+    const barSec = 240 / cfg.bpm;
+    if (cfg.clips) {
+      // 선생님이 넣은 목소리 파일: 그 줄 조각을 마디 첫 박에 정확히 맞춰 틀기
+      const clip = cfg.clips[i];
+      if (!clip) return;
+      const ac = Sound.ctx;
+      const src = ac.createBufferSource();
+      src.buffer = clip;
+      const fit = clip.duration / (barSec * 0.95);
+      if (fit > 1) src.playbackRate.value = Math.min(1.35, fit);
+      const g = ac.createGain();
+      g.gain.value = 1.15;
+      src.connect(g);
+      g.connect(Sound.output());
+      src.start(ac.currentTime + Math.max(0, msUntilDownbeat) / 1000);
+      srcs.push(src);
+      if (srcs.length > 6) srcs.shift();
+      return;
+    }
     const text = lineText(i);
     if (!text) return;
-    const barSec = 240 / cfg.bpm;
     const wait = Math.max(0, msUntilDownbeat - Voice.lead() * 1000);
     timers.push(setTimeout(() => { if (cfg) Voice.speakLine(text, barSec, Voice.PITCH[cfg.pitch]); }, wait));
   }
   return {
-    begin(bars, bpm, pitch, loop) { clear(); cfg = { bars, bpm, pitch: pitch === undefined ? 1 : pitch, loop }; Voice.warm(); },
+    begin(bars, bpm, pitch, loop, clips) {
+      clear();
+      cfg = { bars, bpm, pitch: pitch === undefined ? 1 : pitch, loop, clips: clips && clips.length ? clips : null };
+      if (!cfg.clips) Voice.warm();
+    },
     count(n) { if (cfg && n === 4) queue(0, 60000 / cfg.bpm); },
     beat(bar, beat) {
       if (!cfg || beat !== 3) return;
@@ -1835,6 +1875,54 @@ function makeRapper() {
     },
     end() { clear(); cfg = null; Voice.stop(); }
   };
+}
+
+/* 목소리 파일 하나를 줄 수만큼 나누기: 쉬는 구간(조용한 곳)을 찾아 가장 긴 쉼들로 자르기 */
+function splitVoice(buffer, lines) {
+  const ac = Sound.ctx;
+  const sr = buffer.sampleRate;
+  const ch = buffer.getChannelData(0);
+  const ch2 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  const hop = Math.round(sr * 0.01);
+  const env = [];
+  let peak = 0;
+  for (let i = 0; i + hop <= ch.length; i += hop) {
+    let sum = 0;
+    for (let k = i; k < i + hop; k++) { const v = ch2 ? (ch[k] + ch2[k]) / 2 : ch[k]; sum += v * v; }
+    const r = Math.sqrt(sum / hop);
+    env.push(r);
+    if (r > peak) peak = r;
+  }
+  if (!peak) return { clips: [], ok: false };
+  const thr = peak * 0.06;
+  const loud = env.map((r) => r > thr);
+  // 말하는 구간 찾기 (짧은 끊김 0.08초는 이어 붙이기)
+  const runs = [];
+  let st = -1;
+  let quiet = 0;
+  for (let i = 0; i < loud.length; i++) {
+    if (loud[i]) { if (st < 0) st = i; quiet = 0; }
+    else if (st >= 0) { quiet++; if (quiet > 8) { runs.push([st, i - quiet + 1]); st = -1; quiet = 0; } }
+  }
+  if (st >= 0) runs.push([st, loud.length]);
+  const voiced = runs.filter(([a, b]) => b - a >= 6);
+  if (!voiced.length) return { clips: [], ok: false };
+  // 말 덩어리 사이 쉼 중에서 가장 긴 (줄 수 - 1)개를 경계로
+  const gaps = [];
+  for (let i = 0; i < voiced.length - 1; i++) gaps.push({ i, len: voiced[i + 1][0] - voiced[i][1] });
+  const cuts = gaps.sort((x, y) => y.len - x.len).slice(0, Math.max(0, lines - 1)).map((g) => g.i).sort((x, y) => x - y);
+  const groups = [];
+  let from = 0;
+  cuts.forEach((c) => { groups.push([voiced[from][0], voiced[c][1]]); from = c + 1; });
+  groups.push([voiced[from][0], voiced[voiced.length - 1][1]]);
+  const clips = groups.map(([a, b]) => {
+    const s0 = Math.max(0, a * hop - Math.round(sr * 0.02));
+    const s1 = Math.min(ch.length, b * hop + Math.round(sr * 0.06));
+    const out = ac.createBuffer(buffer.numberOfChannels, s1 - s0, sr);
+    for (let c = 0; c < buffer.numberOfChannels; c++) out.getChannelData(c).set(buffer.getChannelData(c).subarray(s0, s1));
+    return out;
+  });
+  return { clips, ok: clips.length === lines };
 }
 
 
@@ -2094,6 +2182,15 @@ function initTeacher() {
   input.addEventListener('change', () => { loadFiles(input.files); input.value = ''; });
   $('t-pl-go').addEventListener('click', () => openStageOverlay(state.teacher.list, 0));
   $('t-links-go').addEventListener('click', loadLinks);
+  $('t-lyrics-dl').addEventListener('click', downloadLyrics);
+  const vdrop = $('t-vdrop');
+  const vin = $('t-vfile');
+  vdrop.addEventListener('click', () => vin.click());
+  vdrop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); vin.click(); } });
+  vdrop.addEventListener('dragover', (e) => { e.preventDefault(); vdrop.classList.add('over'); });
+  vdrop.addEventListener('dragleave', () => vdrop.classList.remove('over'));
+  vdrop.addEventListener('drop', (e) => { e.preventDefault(); vdrop.classList.remove('over'); loadVoiceFiles(e.dataTransfer.files); });
+  vin.addEventListener('change', () => { loadVoiceFiles(vin.files); vin.value = ''; });
   $('t-links-clear').addEventListener('click', () => { $('t-links').value = ''; showPlaylist([], ''); });
 }
 async function songsFromText(text) {
@@ -2126,7 +2223,7 @@ function showPlaylist(list, extraErr) {
   const pl = empty($('t-pl'));
   ok.forEach((s, i) => {
     pl.appendChild(h('div', { cls: 'pl-item' },
-      h('div', null, h('b', { text: `${nameTag(s)} — ${s.title}` }), h('div', { cls: 'hint small', text: `${beatLabel(s.beat, s.speed, s.mixBpm)} · ${s.bars.length}줄${s.voice ? ' · 🤖 AI 목소리' : ''}` })),
+      h('div', null, h('b', { text: `${nameTag(s)} — ${s.title}` }), h('div', { cls: 'hint small', text: `${beatLabel(s.beat, s.speed, s.mixBpm)} · ${s.bars.length}줄${s.voiceClips ? ` · 🎙️ 목소리 파일(${s.voiceClips.filter(Boolean).length}줄)${s.voiceWarn ? ' ⚠️ ' + s.voiceWarn : ''}` : (s.voice ? ' · 🤖 AI 목소리' : '')}` })),
       h('button', { cls: 'btn sm', type: 'button', text: '▶ 이것부터', on: { click: () => openStageOverlay(ok, i) } })));
   });
   $('t-pl-wrap').classList.remove('hidden');
@@ -2136,6 +2233,61 @@ async function loadLinks() {
   const r = await songsFromText($('t-links').value);
   if (!r.found) { showPlaylist([], '붙여 넣은 글에서 발표 링크(#s=…)를 찾지 못했어요. 학생의 "발표 링크"를 붙여 넣어 주세요.'); return; }
   showPlaylist(r.songs, r.broken ? `잘려 있거나 잘못된 링크 ${r.broken}개는 빼고 만들었어요.` : '');
+}
+
+function downloadLyrics() {
+  const list = state.teacher.list;
+  if (!list.length) return;
+  const cls = list[0].className || '우리 반';
+  const out = [`${cls} 랩 가사 모음 (${list.length}명)`, '※ AI 목소리 서비스에 넣을 때: 학생마다 소리 파일 하나로 만들고, 줄과 줄 사이에 0.5초 이상 쉼을 넣어 주세요.', '※ 파일 이름에 번호를 넣어 주세요. 예) 3번.mp3', ''];
+  list.forEach((s) => {
+    out.push('==============================');
+    out.push(`${s.num}번${s.nick ? ' ' + s.nick : ''} — ${s.title}`);
+    out.push('------------------------------');
+    s.bars.forEach((row) => {
+      const line = row.map((w) => w.trim()).filter(Boolean).join(' ');
+      if (line) out.push(line + '.');
+    });
+    out.push('');
+  });
+  downloadBlob(new Blob(['\ufeff' + out.join('\r\n')], { type: 'text/plain;charset=utf-8' }), `${safeFilePart(cls) || '우리반'}_랩가사모음.txt`);
+  toast('가사 모음 파일을 내려받았어요.');
+}
+async function loadVoiceFiles(files) {
+  const msg = $('t-vmsg');
+  const list = state.teacher.list;
+  const notes = [];
+  let okCount = 0;
+  msg.textContent = '목소리 파일을 나누는 중…';
+  for (const f of Array.from(files || [])) {
+    const m = f.name.match(/(\d{1,2})/);
+    const num = m ? Number(m[1]) : NaN;
+    const targets = list.filter((s) => s.num === num);
+    if (!targets.length) { notes.push(`${f.name}: 이 번호의 발표가 목록에 없어요`); continue; }
+    if (f.size > 40000000) { notes.push(`${f.name}: 파일이 너무 커요`); continue; }
+    try {
+      const data = await f.arrayBuffer();
+      const buf = await new Promise((res, rej) => {
+        const pr = Sound.ctx.decodeAudioData(data, res, rej);
+        if (pr && pr.then) pr.then(res, rej);
+      });
+      targets.forEach((song) => {
+        const lines = song.bars.filter((r) => r.some((w) => w.trim())).length || song.bars.length;
+        const r = splitVoice(buf, lines);
+        if (!r.clips.length) { notes.push(`${f.name}: 소리를 찾지 못했어요`); return; }
+        // 빈 줄은 건너뛰고 가사 있는 줄에만 조각을 붙여요
+        const clips = [];
+        let k = 0;
+        song.bars.forEach((row) => { clips.push(row.some((w) => w.trim()) ? (r.clips[k++] || null) : null); });
+        song.voiceClips = clips;
+        song.voiceWarn = r.ok ? '' : `줄 수가 맞지 않아요(가사 ${lines}줄 / 소리 ${r.clips.length}덩어리). 줄 사이 쉼을 더 길게 해서 다시 만들어 보세요.`;
+        if (!r.ok) notes.push(`${f.name}: ${song.voiceWarn}`);
+        okCount++;
+      });
+    } catch (_) { notes.push(`${f.name}: 이 브라우저에서 열 수 없는 소리 파일이에요 (mp3·wav 추천)`); }
+  }
+  showPlaylist(state.teacher.list, '');
+  msg.textContent = `🎙️ ${okCount}명 목소리 파일을 넣었어요.${notes.length ? ' / ' + notes.join(' / ') : ''}`;
 }
 async function loadFiles(files) {
   const err = $('t-file-err');
@@ -2475,7 +2627,7 @@ function renderBars() {
         h('div', { cls: 'bar-no' }, h('span', { text: `${bi + 1}줄` }), h('span', { data: { badge: String(bi) } })),
         h('div', { cls: 'row', style: 'gap:6px' },
           h('button', { cls: 'mini', type: 'button', title: 'AI 목소리로 이 줄 듣기', text: '🔈 듣기', on: { click: () => sayLine(state.song.bars[bi], state.song.pitch) } }),
-          h('button', { cls: 'mini', type: 'button', title: '이 줄만 도우미가 다시 만들어요', text: '🎲 이 줄 다시', on: { click: () => rerollLine(bi) } }))),
+          APP.helper ? h('button', { cls: 'mini', type: 'button', title: '이 줄만 도우미가 다시 만들어요', text: '🎲 이 줄 다시', on: { click: () => rerollLine(bi) } }) : null)),
       slots));
   });
   paintBadges();
@@ -2880,7 +3032,7 @@ function mountStage(mount, opt) {
   let count = 0;
   let bar = 0;
   let beat = -1;
-  let voiceOn = !!song.voice;
+  let voiceOn = !!song.voice || !!song.voiceClips;
   const rapper = makeRapper();
   let curBpm = 90;
 
@@ -2925,9 +3077,10 @@ function mountStage(mount, opt) {
   function paint() {
     empty(tags).append(h('span', { cls: 'stag', text: nameTag(song) }), h('span', { cls: 'stag', text: beatLabel(song.beat, speed, song.mixBpm) }));
     title.textContent = song.title;
-    voiceBtn.textContent = voiceOn ? '🤖 AI 목소리 켜짐' : '🤖 AI 목소리 꺼짐';
+    const vf = !!song.voiceClips;
+    voiceBtn.textContent = vf ? (voiceOn ? '🎙️ 목소리 파일 켜짐' : '🎙️ 목소리 파일 꺼짐') : (voiceOn ? '🤖 AI 목소리 켜짐' : '🤖 AI 목소리 꺼짐');
     voiceBtn.classList.toggle('on', voiceOn);
-    voiceSel.classList.toggle('hidden', !voiceOn);
+    voiceSel.classList.toggle('hidden', !voiceOn || vf);
     spVal.textContent = `${speed.toFixed(2)}x`;
     spDown.disabled = song.beat === 'mix' || speed <= LIMITS.minSpeed + 0.001;
     spUp.disabled = song.beat === 'mix' || speed >= LIMITS.maxSpeed - 0.001;
@@ -2974,7 +3127,7 @@ function mountStage(mount, opt) {
       ext = song._player;
     }
     curBpm = bpm;
-    if (voiceOn) rapper.begin(song.bars, bpm, song.pitch, loop);
+    if (voiceOn) rapper.begin(song.bars, bpm, song.pitch, loop, song.voiceClips);
     Sound.play({
       beat: isMix ? 'mix' : base, hex: song.hex, buffer: isMix ? song.mixBuffer || null : null, ext, bpm: song.mixBpm,
       speed, bars: song.bars.length, loop, countIn: true,
@@ -2988,7 +3141,7 @@ function mountStage(mount, opt) {
     idx = clamp(idx + d, 0, list.length - 1);
     song = list[idx];
     speed = song.speed;
-    voiceOn = !!song.voice;
+    voiceOn = !!song.voice || !!song.voiceClips;
     paint();
   }
   function setSpeed(v) { speed = v === null ? song.speed : roundSpeed(v); Sound.setSpeed(speed); paint(); }
@@ -2997,8 +3150,8 @@ function mountStage(mount, opt) {
     voiceOn = !voiceOn;
     if (voiceOn) {
       if (!Voice.ok) toast('이 브라우저는 읽어 주기를 지원하지 않아요. 크롬으로 열어 주세요.');
-      else if (!Voice.hasGoogle()) toast('AI 목소리는 크롬에서 가장 자연스러워요.');
-      if (playing) rapper.begin(song.bars, curBpm, song.pitch, loop); else Voice.warm();
+      else if (!song.voiceClips && !Voice.hasGoogle()) toast('AI 목소리는 크롬에서 가장 자연스러워요.');
+      if (playing) rapper.begin(song.bars, curBpm, song.pitch, loop, song.voiceClips); else if (!song.voiceClips) Voice.warm();
     } else rapper.end();
     paint();
   });
@@ -3043,8 +3196,22 @@ function mountStage(mount, opt) {
 }
 
 /* ---------------- 12. 시작 ---------------- */
+function enterTestMode() {
+  const now = Date.now();
+  state.cls = { className: '테스트 반', salt: 'teacher-test', hash: '', board: '', exp: now + LIMITS.maxDays * 864e5, numOnly: false };
+  state.me = { num: 1, nick: '선생님' };
+  loadDraft();
+  enterStudio();
+  toast('🧪 테스트 모드예요. 가사 도우미로 빈칸을 채워 바로 시험해 보세요.');
+}
 function boot() {
-  $('foot').textContent = `${APP.name} v${APP.version} · 만든이 ${APP.madeBy} · ${APP.released} · 서버에 아무것도 저장하지 않아요`;
+  if (!APP.helper) $('s-helper').classList.add('hidden');
+  if (APP.testMode) {
+    $('home-test').classList.remove('hidden');
+    $('home-test').addEventListener('click', enterTestMode);
+    document.title = `${APP.name} (선생님 테스트용)`;
+  }
+  $('foot').textContent = `${APP.name}${APP.testMode ? ' 🧪 선생님 테스트용' : ''} v${APP.version} · 만든이 ${APP.madeBy} · ${APP.released} · 서버에 아무것도 저장하지 않아요`;
   $('g-home').addEventListener('click', () => { history.replaceState(null, '', location.pathname + location.search); route(); });
   initTeacher();
   initJoin();
